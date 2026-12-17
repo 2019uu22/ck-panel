@@ -18,7 +18,8 @@
   .btn{display:block;width:100%;padding:12px;border:0;border-radius:8px;font-size:16px;cursor:pointer;margin-top:10px;font-family:inherit}
   .go{background:#1f7a3f;color:#fff}.go:disabled{background:#9bb8a6}
   .sec{background:#e8eef6;color:#1f4e78}
-  .modes{display:flex;gap:6px;margin-bottom:10px}
+  .modes{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px} .mode{min-width:45%}
+  .cg td.ok{color:#1e7b34} .cg td.up{color:#c0392b;font-weight:bold} .cg td.dn{color:#b35900;font-weight:bold} .cg td.x{color:#7b4bb3}
   .mode{flex:1;padding:10px;border:1px solid #c9d3df;background:#fff;border-radius:8px;font-size:15px;cursor:pointer;font-family:inherit}
   .mode.on{background:#1f4e78;color:#fff;border-color:#1f4e78}
   table{width:100%;border-collapse:collapse}
@@ -69,6 +70,7 @@
       <button class="mode on" data-m="fill">تعبئة الاستهلاك</button>
       <button class="mode" data-m="jard">مطابقة جرد</button>
       <button class="mode" data-m="log">سجل الجرد</button>
+      <button class="mode" data-m="cmp">مقارنة بالوصفة</button>
     </div>
 
     <!-- تعبئة الاستهلاك -->
@@ -76,12 +78,22 @@
       <div class="card">
         <label>المطبخ</label><select id="kitchen"></select>
         <label>اليوم</label><select id="date"></select>
+        <label>المطبخ طبخ بهاليوم؟</label>
+        <select id="cooked"><option value="1">✅ طبخ (فعال)</option><option value="0">⛔ لم يطبخ (متوقف)</option></select>
+        <div id="cookBox">
         <label>الطبخات وعدد القدور</label>
         <div id="dishes"></div>
         <div class="r2"><button class="btn sec" id="addDish" style="margin-top:0">+ طبخة ثانية</button><div class="hint" id="potsTotal" style="align-self:center"></div></div>
+        </div>
         <div class="hint" id="dayinfo"></div>
+        <div id="noCookBox" class="hidden">
+          <label>سبب عدم الطبخ</label>
+          <textarea id="noCookWhy" placeholder="مثلاً: ما وصل جفت، عطل بالموقد، ما في مياه…"></textarea>
+          <button class="btn warn" id="saveNoCook">حفظ: لم يطبخ</button>
+          <div class="hint">بتنكتب حالة اليوم "متوقف"، والسبب بينكتب مكان اسم الطبخة. وبتنمسح القدور وكميات الأصناف من عمود هاليوم إذا كان فيه إشي.</div>
+        </div>
       </div>
-      <div class="card">
+      <div class="card" id="itemsCard">
         <table><tbody id="ftb"></tbody></table>
         <label>إضافة صنف مش بالوصفة</label>
         <div class="r2"><select id="addSel" style="flex:3"></select><button class="btn sec" id="addBtn" style="margin-top:0;flex:1">+ إضافة</button></div>
@@ -121,6 +133,30 @@
     </div>
 
     <!-- مطابقة الجرد -->
+    <!-- مقارنة المستهلكات بالوصفة (قراءة بس) -->
+    <div id="cmp" class="hidden">
+      <div class="card">
+        <label>المطبخ</label><select id="cKitchen"></select>
+        <div class="r2">
+          <div><label>التاريخ</label><input type="date" id="cDate"></div>
+          <div><label>نسبة السماح ±%</label><input type="number" id="cTol" value="10" min="0" step="1" inputmode="decimal"></div>
+        </div>
+        <button class="btn sec" id="cRead">اقرأ اليوم</button>
+        <div class="hint" id="cInfo"></div>
+        <div id="cDishBox" class="hidden">
+          <label>الطبخات وعدد القدور (حسب الشيت، وبتقدر تصلّحها)</label>
+          <div id="cDishes"></div>
+          <button class="btn go" id="cRun">اعرض تقرير الاختلافات</button>
+        </div>
+      </div>
+      <div class="card hidden" id="cCard">
+        <div class="hint" id="cSum"></div>
+        <table class="cg"><thead><tr><th>الصنف</th><th>الوصفة</th><th>المصروف</th><th>الفرق</th><th>الحالة</th></tr></thead><tbody id="ctb"></tbody></table>
+        <div class="hint" id="cNotes"></div>
+        <button class="btn sec" id="cCopy">نسخ التقرير (واتساب)</button>
+      </div>
+    </div>
+
     <div id="jard" class="hidden">
       <div class="card">
         <label>المطبخ</label><select id="jKitchen"></select>
@@ -298,16 +334,25 @@ async function loadAll() {
   const rec = await loadRecipes();
   D = { user, kitchens, admins, team: rows, recipes: rec.map, dishes: rec.order, meta, tabs: {} };
 }
+// الوصفات المعتمدة (المنيو الموحد — ديسمبر 2026): [الطبخة، الصنف، الكمية لكل قدر]
+const BUILTIN_RECIPES = [["مجدرة", "Rice, Long || أرز طويل الحبة", 20], ["مجدرة", "OIL || زيت", 2.5], ["مجدرة", "Lentils Brown || عدس بني", 5], ["مجدرة", "Fresh Garlic || ثوم طازج", 0.03], ["مجدرة", "Ghee || سمنة", 0.5], ["مجدرة", "Fresh Onions || بصل طازج", 1.5], ["مجدرة", "7 mix spices || خلطة سبع بهارات", 0.1], ["مجدرة", "Pepper Black || فلفل أسود", 0.03], ["مجدرة", "Garlic Powder || بودرة ثوم", 0.01], ["مجدرة", "Onion Powder || بودرة بصل", 0.03], ["مجدرة", "coriander || كزبرة", 0.03], ["مجدرة", "Cumin || كمون", 0.025], ["مجدرة", "Salt || ملح", 0.55], ["مجدرة", "Stock Chicken || مرق دجاج", 0.25], ["مجدرة", "Pellet || جفت", 7.5], ["أرز بالكاري", "Rice, Long || أرز طويل الحبة", 20], ["أرز بالكاري", "Sweet Corn, Canned 3KG || ذرة حلوة معلبة ٣ك", 4], ["أرز بالكاري", "bell Pepper, Canned 3KG || فلفل رومي معلب ٣ك", 1], ["أرز بالكاري", "Fresh Onions || بصل طازج", 1.5], ["أرز بالكاري", "Fresh Garlic || ثوم طازج", 0.15], ["أرز بالكاري", "OIL || زيت", 2.5], ["أرز بالكاري", "Ghee || سمنة", 0.5], ["أرز بالكاري", "Onion Powder || بودرة بصل", 0.03], ["أرز بالكاري", "Salt || ملح", 0.7], ["أرز بالكاري", "Cardamom, Powder || هيل مطحون", 0.03], ["أرز بالكاري", "Pepper Black || فلفل أسود", 0.03], ["أرز بالكاري", "Red Chilli || فلفل أحمر حار", 0.002], ["أرز بالكاري", "Turmeric || كركم", 0.04], ["أرز بالكاري", "Clove || قرنفل", 0.005], ["أرز بالكاري", "Ginger || زنجبيل", 0.01], ["أرز بالكاري", "Stock Chicken || مرق دجاج", 0.07], ["أرز بالكاري", "cinnamon || قرفة", 0.02], ["أرز بالكاري", "Cumin || كمون", 0.025], ["أرز بالكاري", "coriander || كزبرة", 0.04], ["أرز بالكاري", "Curry || كاري", 0.15], ["أرز بالكاري", "7 mix spices || خلطة سبع بهارات", 0.05], ["أرز بالكاري", "Pellet || جفت", 7.5], ["أرز مبهر", "Rice, Long || أرز طويل الحبة", 20], ["أرز مبهر", "bell Pepper, Canned 3KG || فلفل رومي معلب ٣ك", 1], ["أرز مبهر", "Tomato Paste 3KG || معجون طماطم ٣ك", 0.167], ["أرز مبهر", "Fresh Onions || بصل طازج", 1.5], ["أرز مبهر", "OIL || زيت", 2.5], ["أرز مبهر", "Ghee || سمنة", 0.5], ["أرز مبهر", "Salt || ملح", 0.7], ["أرز مبهر", "Cardamom, Powder || هيل مطحون", 0.02], ["أرز مبهر", "Pepper Black || فلفل أسود", 0.03], ["أرز مبهر", "Garlic Powder || بودرة ثوم", 0.03], ["أرز مبهر", "Onion Powder || بودرة بصل", 0.03], ["أرز مبهر", "Clove || قرنفل", 0.025], ["أرز مبهر", "Ginger || زنجبيل", 0.025], ["أرز مبهر", "Red Chilli || فلفل أحمر حار", 0.002], ["أرز مبهر", "coriander || كزبرة", 0.02], ["أرز مبهر", "Sumac || سماق", 0.02], ["أرز مبهر", "Stock Chicken || مرق دجاج", 0.08], ["أرز مبهر", "Spices, All Powder || توابل مشكلة مطحونة", 0.07], ["أرز مبهر", "Paprika Sweet || بابريكا حلوة", 0.035], ["أرز مبهر", "7 mix spices || خلطة سبع بهارات", 0.07], ["أرز مبهر", "cinnamon || قرفة", 0.03], ["أرز مبهر", "Pellet || جفت", 7.5], ["أرز قدرة", "Rice, Long || أرز طويل الحبة", 20], ["أرز قدرة", "Dry Chickpeas || حمص جاف", 2], ["أرز قدرة", "OIL || زيت", 2.5], ["أرز قدرة", "Ghee || سمنة", 0.5], ["أرز قدرة", "Fresh Onions || بصل طازج", 1.5], ["أرز قدرة", "Fresh Garlic || ثوم طازج", 1], ["أرز قدرة", "Salt || ملح", 0.7], ["أرز قدرة", "Stock Chicken || مرق دجاج", 0.08], ["أرز قدرة", "Cardamom, Powder || هيل مطحون", 0.02], ["أرز قدرة", "Onion Powder || بودرة بصل", 0.04], ["أرز قدرة", "Garlic Powder || بودرة ثوم", 0.03], ["أرز قدرة", "Turmeric || كركم", 0.15], ["أرز قدرة", "7 mix spices || خلطة سبع بهارات", 0.13], ["أرز قدرة", "Spices, All Powder || توابل مشكلة مطحونة", 0.1], ["أرز قدرة", "cinnamon || قرفة", 0.025], ["أرز قدرة", "Clove || قرنفل", 0.025], ["أرز قدرة", "Sumac || سماق", 0.015], ["أرز قدرة", "coriander || كزبرة", 0.015], ["أرز قدرة", "Red Chilli || فلفل أحمر حار", 0.002], ["أرز قدرة", "Ginger || زنجبيل", 0.02], ["أرز قدرة", "Pepper Black || فلفل أسود", 0.03], ["أرز قدرة", "Galangal || خولنجان", 0.01], ["أرز قدرة", "Nutmeg powder || جوزة الطيب مطحونة", 0.003], ["أرز قدرة", "Pellet || جفت", 7.5], ["أرز أوزي", "Rice, Long || أرز طويل الحبة", 20], ["أرز أوزي", "Sweet Corn, Canned 3KG || ذرة حلوة معلبة ٣ك", 2], ["أرز أوزي", "Mushroom, Canned 3KG || مشروم معلب ٣ك", 2], ["أرز أوزي", "bell Pepper, Canned 3KG || فلفل رومي معلب ٣ك", 1], ["أرز أوزي", "OIL || زيت", 2.5], ["أرز أوزي", "Fresh Onions || بصل طازج", 1.5], ["أرز أوزي", "Ghee || سمنة", 0.5], ["أرز أوزي", "Onion Powder || بودرة بصل", 0.04], ["أرز أوزي", "Salt || ملح", 0.7], ["أرز أوزي", "Garlic Powder || بودرة ثوم", 0.03], ["أرز أوزي", "Stock Chicken || مرق دجاج", 0.08], ["أرز أوزي", "Ginger || زنجبيل", 0.01], ["أرز أوزي", "Pepper Black || فلفل أسود", 0.03], ["أرز أوزي", "Cardamom, Powder || هيل مطحون", 0.025], ["أرز أوزي", "Nutmeg powder || جوزة الطيب مطحونة", 0.004], ["أرز أوزي", "Pellet || جفت", 7.5], ["أرز كبسة", "Rice, Long || أرز طويل الحبة", 20], ["أرز كبسة", "Tomato Paste 3KG || معجون طماطم ٣ك", 0.167], ["أرز كبسة", "bell Pepper, Canned 3KG || فلفل رومي معلب ٣ك", 1], ["أرز كبسة", "Carrot, Canned 3KG || جزر معلب ٣ك", 4], ["أرز كبسة", "OIL || زيت", 2.5], ["أرز كبسة", "Ghee || سمنة", 0.5], ["أرز كبسة", "Fresh Onions || بصل طازج", 1.5], ["أرز كبسة", "Salt || ملح", 0.7], ["أرز كبسة", "lemon lomy || لومي", 0.05], ["أرز كبسة", "Stock Chicken || مرق دجاج", 0.15], ["أرز كبسة", "Pepper Black || فلفل أسود", 0.03], ["أرز كبسة", "Red Chilli || فلفل أحمر حار", 0.003], ["أرز كبسة", "Bay Leaf || ورق غار", 0.003], ["أرز كبسة", "Onion Powder || بودرة بصل", 0.025], ["أرز كبسة", "7 mix spices || خلطة سبع بهارات", 0.13], ["أرز كبسة", "Garlic Powder || بودرة ثوم", 0.02], ["أرز كبسة", "Spices, All Powder || توابل مشكلة مطحونة", 0.1], ["أرز كبسة", "cinnamon || قرفة", 0.02], ["أرز كبسة", "Cardamom, Powder || هيل مطحون", 0.015], ["أرز كبسة", "Clove || قرنفل", 0.025], ["أرز كبسة", "Sumac || سماق", 0.015], ["أرز كبسة", "coriander || كزبرة", 0.01], ["أرز كبسة", "Paprika Sweet || بابريكا حلوة", 0.17], ["أرز كبسة", "Ginger || زنجبيل", 0.02], ["أرز كبسة", "Galangal || خولنجان", 0.015], ["أرز كبسة", "Nutmeg powder || جوزة الطيب مطحونة", 0.002], ["أرز كبسة", "Pellet || جفت", 7.5], ["بازيلاء بالجزر والبطاطا", "Dry Peas || بازيلاء جافة", 10], ["بازيلاء بالجزر والبطاطا", "Carrot, Canned 3KG || جزر معلب ٣ك", 2], ["بازيلاء بالجزر والبطاطا", "Potato, Canned 3KG || بطاطا معلبة ٣ك", 2], ["بازيلاء بالجزر والبطاطا", "Tomato Paste 3KG || معجون طماطم ٣ك", 1.667], ["بازيلاء بالجزر والبطاطا", "Fresh Onions || بصل طازج", 1.5], ["بازيلاء بالجزر والبطاطا", "OIL || زيت", 0.2], ["بازيلاء بالجزر والبطاطا", "Salt || ملح", 0.25], ["بازيلاء بالجزر والبطاطا", "Stock Chicken || مرق دجاج", 0.2], ["بازيلاء بالجزر والبطاطا", "Cardamom, Powder || هيل مطحون", 0.01], ["بازيلاء بالجزر والبطاطا", "Pepper Black || فلفل أسود", 0.03], ["بازيلاء بالجزر والبطاطا", "Pellet || جفت", 7.5], ["فاصولياء بيضاء", "Dry Beans || فاصولياء جافة", 12.5], ["فاصولياء بيضاء", "Tomato Paste 3KG || معجون طماطم ٣ك", 2], ["فاصولياء بيضاء", "OIL || زيت", 0.2], ["فاصولياء بيضاء", "Fresh Onions || بصل طازج", 1.5], ["فاصولياء بيضاء", "Fresh Garlic || ثوم طازج", 0.1], ["فاصولياء بيضاء", "Stock Chicken || مرق دجاج", 0.2], ["فاصولياء بيضاء", "Pepper Black || فلفل أسود", 0.03], ["فاصولياء بيضاء", "Salt || ملح", 0.35], ["فاصولياء بيضاء", "Cumin || كمون", 0.01], ["فاصولياء بيضاء", "Pellet || جفت", 7.5], ["دمسة عدس", "Lentils Brown || عدس بني", 14], ["دمسة عدس", "OIL || زيت", 1.7], ["دمسة عدس", "Tahini || طحينة", 3], ["دمسة عدس", "Fresh Onions || بصل طازج", 1.5], ["دمسة عدس", "Fresh Garlic || ثوم طازج", 0.05], ["دمسة عدس", "Pepper Black || فلفل أسود", 0.03], ["دمسة عدس", "Sumac || سماق", 0.3], ["دمسة عدس", "Salt || ملح", 0.4], ["دمسة عدس", "Cumin || كمون", 0.01], ["دمسة عدس", "Onion Powder || بودرة بصل", 0.03], ["دمسة عدس", "Garlic Powder || بودرة ثوم", 0.03], ["دمسة عدس", "Stock Chicken || مرق دجاج", 0.1], ["دمسة عدس", "Red Chilli || فلفل أحمر حار", 0.01], ["دمسة عدس", "Pellet || جفت", 7.5], ["عدس أصفر", "Lentils Yellow || عدس أصفر", 12], ["عدس أصفر", "Carrot, Canned 3KG || جزر معلب ٣ك", 2], ["عدس أصفر", "OIL || زيت", 0.2], ["عدس أصفر", "Fresh Onions || بصل طازج", 1.5], ["عدس أصفر", "Garlic Powder || بودرة ثوم", 0.04], ["عدس أصفر", "Stock Chicken || مرق دجاج", 0.25], ["عدس أصفر", "Salt || ملح", 0.35], ["عدس أصفر", "Pepper Black || فلفل أسود", 0.03], ["عدس أصفر", "Turmeric || كركم", 0.03], ["عدس أصفر", "Cumin || كمون", 0.02], ["عدس أصفر", "Pellet || جفت", 7.5], ["فاصوليا خضراء (مجمدة)", "فاصولياء خضراء مجمدة || Frozen green beans", 22], ["فاصوليا خضراء (مجمدة)", "Carrot, Canned 3KG || جزر معلب ٣ك", 4], ["فاصوليا خضراء (مجمدة)", "Tomato Paste 3KG || معجون طماطم ٣ك", 2], ["فاصوليا خضراء (مجمدة)", "OIL || زيت", 0.2], ["فاصوليا خضراء (مجمدة)", "Fresh Garlic || ثوم طازج", 0.1], ["فاصوليا خضراء (مجمدة)", "Fresh Onions || بصل طازج", 1.5], ["فاصوليا خضراء (مجمدة)", "Salt || ملح", 0.25], ["فاصوليا خضراء (مجمدة)", "Stock Chicken || مرق دجاج", 0.35], ["فاصوليا خضراء (مجمدة)", "Pepper Black || فلفل أسود", 0.03], ["فاصوليا خضراء (مجمدة)", "Pellet || جفت", 7.5], ["بامية (مجمدة)", "Tomato Paste 3KG || معجون طماطم ٣ك", 2], ["بامية (مجمدة)", "OIL || زيت", 0.2], ["بامية (مجمدة)", "Fresh Onions || بصل طازج", 1.5], ["بامية (مجمدة)", "Fresh Garlic || ثوم طازج", 0.2], ["بامية (مجمدة)", "Pepper Black || فلفل أسود", 0.03], ["بامية (مجمدة)", "Salt || ملح", 0.2], ["بامية (مجمدة)", "Stock Chicken || مرق دجاج", 0.3], ["بامية (مجمدة)", "Pellet || جفت", 7.5], ["ملوخية (مجمدة)", "OIL || زيت", 0.6], ["ملوخية (مجمدة)", "Fresh Onions || بصل طازج", 1.5], ["ملوخية (مجمدة)", "Fresh Garlic || ثوم طازج", 0.2], ["ملوخية (مجمدة)", "Salt || ملح", 0.4], ["ملوخية (مجمدة)", "Stock Chicken || مرق دجاج", 0.15], ["ملوخية (مجمدة)", "Pepper Black || فلفل أسود", 0.03], ["ملوخية (مجمدة)", "coriander || كزبرة", 0.1], ["ملوخية (مجمدة)", "Pellet || جفت", 7.5], ["سبانخ (مجمدة)", "OIL || زيت", 0.27], ["سبانخ (مجمدة)", "Dry Chickpeas || حمص جاف", 3], ["سبانخ (مجمدة)", "Fresh Onions || بصل طازج", 1.5], ["سبانخ (مجمدة)", "Fresh Garlic || ثوم طازج", 0.14], ["سبانخ (مجمدة)", "coriander || كزبرة", 0.03], ["سبانخ (مجمدة)", "Red Chilli || فلفل أحمر حار", 0.02], ["سبانخ (مجمدة)", "Pepper Black || فلفل أسود", 0.03], ["سبانخ (مجمدة)", "Salt || ملح", 0.2], ["سبانخ (مجمدة)", "Stock Chicken || مرق دجاج", 0.23], ["سبانخ (مجمدة)", "Pellet || جفت", 7.5], ["كوسا (مجمدة)", "Tomato Paste 3KG || معجون طماطم ٣ك", 2], ["كوسا (مجمدة)", "OIL || زيت", 0.2], ["كوسا (مجمدة)", "Fresh Onions || بصل طازج", 1.5], ["كوسا (مجمدة)", "Fresh Garlic || ثوم طازج", 0.1], ["كوسا (مجمدة)", "Pepper Black || فلفل أسود", 0.03], ["كوسا (مجمدة)", "Salt || ملح", 0.3], ["كوسا (مجمدة)", "Stock Chicken || مرق دجاج", 0.2], ["كوسا (مجمدة)", "Pellet || جفت", 7.5], ["زهرة (مجمدة)", "زهرة مجمدة || Frozen cauliflower", 23], ["زهرة (مجمدة)", "Tomato Paste 3KG || معجون طماطم ٣ك", 2], ["زهرة (مجمدة)", "OIL || زيت", 0.2], ["زهرة (مجمدة)", "Dry Chickpeas || حمص جاف", 2], ["زهرة (مجمدة)", "Fresh Onions || بصل طازج", 1.5], ["زهرة (مجمدة)", "Cumin || كمون", 0.01], ["زهرة (مجمدة)", "Salt || ملح", 0.3], ["زهرة (مجمدة)", "Pepper Black || فلفل أسود", 0.03], ["زهرة (مجمدة)", "coriander || كزبرة", 0.03], ["زهرة (مجمدة)", "Stock Chicken || مرق دجاج", 0.25], ["زهرة (مجمدة)", "Pellet || جفت", 7.5], ["يخنة بطاطا", "Potato, Canned 3KG || بطاطا معلبة ٣ك", 13], ["يخنة بطاطا", "Tomato Paste 3KG || معجون طماطم ٣ك", 1.667], ["يخنة بطاطا", "OIL || زيت", 0.2], ["يخنة بطاطا", "Fresh Onions || بصل طازج", 1.5], ["يخنة بطاطا", "Fresh Garlic || ثوم طازج", 0.05], ["يخنة بطاطا", "Pepper Black || فلفل أسود", 0.03], ["يخنة بطاطا", "Salt || ملح", 0.35], ["يخنة بطاطا", "Stock Chicken || مرق دجاج", 0.2], ["يخنة بطاطا", "Pellet || جفت", 7.5], ["مخلل بنجر", "beet, Canned 3KG || بنجر معلب ٣ك", 30], ["مخلل بنجر", "OIL || زيت", 0.5], ["مخلل بنجر", "Salt || ملح", 2], ["بيصارة بالعدس", "OIL || زيت", 0.5], ["بيصارة بالعدس", "Lentils Yellow || عدس أصفر", 10], ["بيصارة بالعدس", "Fresh Onions || بصل طازج", 1.5], ["بيصارة بالعدس", "Fresh Garlic || ثوم طازج", 0.25], ["بيصارة بالعدس", "Cardamom, Powder || هيل مطحون", 0.05], ["بيصارة بالعدس", "Red Chilli || فلفل أحمر حار", 0.05], ["بيصارة بالعدس", "Stock Chicken || مرق دجاج", 0.15], ["بيصارة بالعدس", "Pepper Black || فلفل أسود", 0.05], ["بيصارة بالعدس", "coriander || كزبرة", 0.1], ["بيصارة بالعدس", "Pellet || جفت", 7.5], ["بيصارة بالفول", "OIL || زيت", 0.5], ["بيصارة بالفول", "Dry Fava || فول مجروش", 6], ["بيصارة بالفول", "Fresh Onions || بصل طازج", 1.5], ["بيصارة بالفول", "Fresh Garlic || ثوم طازج", 0.25], ["بيصارة بالفول", "Cardamom, Powder || هيل مطحون", 0.02], ["بيصارة بالفول", "Red Chilli || فلفل أحمر حار", 0.05], ["بيصارة بالفول", "Stock Chicken || مرق دجاج", 0.1], ["بيصارة بالفول", "Pepper Black || فلفل أسود", 0.02], ["بيصارة بالفول", "coriander || كزبرة", 0.1], ["بيصارة بالفول", "Pellet || جفت", 7.5], ["لوبياء باللحم وصلصة الطماطم", "Tomato Paste 3KG || معجون طماطم ٣ك", 1], ["لوبياء باللحم وصلصة الطماطم", "OIL || زيت", 1], ["لوبياء باللحم وصلصة الطماطم", "Fresh Garlic || ثوم طازج", 0.2], ["لوبياء باللحم وصلصة الطماطم", "Fresh Onions || بصل طازج", 1.5], ["لوبياء باللحم وصلصة الطماطم", "Pepper Black || فلفل أسود", 0.03], ["لوبياء باللحم وصلصة الطماطم", "Red Chilli || فلفل أحمر حار", 0.05], ["لوبياء باللحم وصلصة الطماطم", "Cardamom, Powder || هيل مطحون", 0.1], ["لوبياء باللحم وصلصة الطماطم", "Salt || ملح", 0.25], ["لوبياء باللحم وصلصة الطماطم", "Spices, All Powder || توابل مشكلة مطحونة", 0.1], ["لوبياء باللحم وصلصة الطماطم", "Pellet || جفت", 7.5], ["المفتول المفلفل (برغل)", "Brurghul || برغل", 15], ["المفتول المفلفل (برغل)", "Fresh Onions || بصل طازج", 1.5], ["المفتول المفلفل (برغل)", "OIL || زيت", 1], ["المفتول المفلفل (برغل)", "Ghee || سمنة", 1], ["المفتول المفلفل (برغل)", "Onion Powder || بودرة بصل", 0.05], ["المفتول المفلفل (برغل)", "Red Chilli || فلفل أحمر حار", 0.03], ["المفتول المفلفل (برغل)", "Salt || ملح", 0.25], ["المفتول المفلفل (برغل)", "Stock Chicken || مرق دجاج", 0.15], ["المفتول المفلفل (برغل)", "7 mix spices || خلطة سبع بهارات", 0.04], ["المفتول المفلفل (برغل)", "Cardamom, Powder || هيل مطحون", 0.02], ["المفتول المفلفل (برغل)", "Pepper Black || فلفل أسود", 0.02], ["المفتول المفلفل (برغل)", "Cumin || كمون", 0.03], ["المفتول المفلفل (برغل)", "coriander || كزبرة", 0.03], ["المفتول المفلفل (برغل)", "Turmeric || كركم", 0.03], ["المفتول المفلفل (برغل)", "Pellet || جفت", 7.5], ["يخنة المفتول", "Fresh Onions || بصل طازج", 3], ["يخنة المفتول", "OIL || زيت", 0.5], ["يخنة المفتول", "Sweet Potato, Canned 3KG || بطاطا حلوة معلبة ٣ك", 3], ["يخنة المفتول", "Canned Tomato Chunks 3KG || قطع طماطم معلبة ٣ك", 3], ["يخنة المفتول", "Carrot, Canned 3KG || جزر معلب ٣ك", 3], ["يخنة المفتول", "Tomato Paste 3KG || معجون طماطم ٣ك", 0.333], ["يخنة المفتول", "Dry Chickpeas || حمص جاف", 2], ["يخنة المفتول", "Salt || ملح", 0.25], ["يخنة المفتول", "7 mix spices || خلطة سبع بهارات", 0.07], ["يخنة المفتول", "Cardamom, Powder || هيل مطحون", 0.02], ["يخنة المفتول", "Pepper Black || فلفل أسود", 0.02], ["يخنة المفتول", "Cumin || كمون", 0.03], ["يخنة المفتول", "coriander || كزبرة", 0.03], ["يخنة المفتول", "Turmeric || كركم", 0.03], ["يخنة المفتول", "Stock Chicken || مرق دجاج", 0.2], ["يخنة المفتول", "Pellet || جفت", 7.5], ["المفتول باليخنة", "Brurghul || برغل", 15], ["المفتول باليخنة", "Fresh Onions || بصل طازج", 3], ["المفتول باليخنة", "OIL || زيت", 1], ["المفتول باليخنة", "Ghee || سمنة", 1], ["المفتول باليخنة", "Sweet Potato, Canned 3KG || بطاطا حلوة معلبة ٣ك", 2], ["المفتول باليخنة", "bell Pepper, Canned 3KG || فلفل رومي معلب ٣ك", 1], ["المفتول باليخنة", "Canned Tomato Chunks 3KG || قطع طماطم معلبة ٣ك", 1], ["المفتول باليخنة", "Carrot, Canned 3KG || جزر معلب ٣ك", 2], ["المفتول باليخنة", "Tomato Paste 3KG || معجون طماطم ٣ك", 0.167], ["المفتول باليخنة", "Dry Chickpeas || حمص جاف", 2], ["المفتول باليخنة", "Onion Powder || بودرة بصل", 0.05], ["المفتول باليخنة", "Red Chilli || فلفل أحمر حار", 0.03], ["المفتول باليخنة", "Salt || ملح", 0.25], ["المفتول باليخنة", "Stock Chicken || مرق دجاج", 0.15], ["المفتول باليخنة", "7 mix spices || خلطة سبع بهارات", 0.07], ["المفتول باليخنة", "Cardamom, Powder || هيل مطحون", 0.02], ["المفتول باليخنة", "Pepper Black || فلفل أسود", 0.02], ["المفتول باليخنة", "Cumin || كمون", 0.03], ["المفتول باليخنة", "coriander || كزبرة", 0.03], ["المفتول باليخنة", "Turmeric || كركم", 0.03], ["المفتول باليخنة", "Pellet || جفت", 7.5], ["معكرونة بالخضار", "Pasta || معكرونة", 15], ["معكرونة بالخضار", "Tomato Paste 3KG || معجون طماطم ٣ك", 2], ["معكرونة بالخضار", "Sweet Corn, Canned 3KG || ذرة حلوة معلبة ٣ك", 2], ["معكرونة بالخضار", "bell Pepper, Canned 3KG || فلفل رومي معلب ٣ك", 2], ["معكرونة بالخضار", "Mushroom, Canned 3KG || مشروم معلب ٣ك", 2], ["معكرونة بالخضار", "OIL || زيت", 3], ["معكرونة بالخضار", "Fresh Onions || بصل طازج", 1.5], ["معكرونة بالخضار", "Salt || ملح", 0.3], ["معكرونة بالخضار", "Cardamom, Powder || هيل مطحون", 0.015], ["معكرونة بالخضار", "Garlic Powder || بودرة ثوم", 0.04], ["معكرونة بالخضار", "Onion Powder || بودرة بصل", 0.05], ["معكرونة بالخضار", "Stock Chicken || مرق دجاج", 0.25], ["معكرونة بالخضار", "Pepper Black || فلفل أسود", 0.05], ["معكرونة بالخضار", "Red Chilli || فلفل أحمر حار", 0.005], ["معكرونة بالخضار", "Paprika Sweet || بابريكا حلوة", 0.125], ["معكرونة بالخضار", "Pellet || جفت", 7.5], ["صوص المجدرة والكشري", "OIL || زيت", 0.5], ["صوص المجدرة والكشري", "Tomato Paste 3KG || معجون طماطم ٣ك", 3], ["صوص المجدرة والكشري", "Fresh Garlic || ثوم طازج", 0.1], ["صوص المجدرة والكشري", "Red Chilli || فلفل أحمر حار", 0.05], ["صوص المجدرة والكشري", "Pepper Black || فلفل أسود", 0.07], ["صوص المجدرة والكشري", "Stock Chicken || مرق دجاج", 0.25], ["صوص المجدرة والكشري", "Cardamom, Powder || هيل مطحون", 0.03], ["صوص المجدرة والكشري", "Paprika Sweet || بابريكا حلوة", 0.15], ["صوص المجدرة والكشري", "coriander || كزبرة", 0.03], ["صوص المجدرة والكشري", "Cumin || كمون", 0.03], ["صوص المجدرة والكشري", "Garlic Powder || بودرة ثوم", 0.1], ["صوص المجدرة والكشري", "Salt || ملح", 0.2], ["صوص المجدرة والكشري", "Pellet || جفت", 7.5], ["لسان العصفور", "لسان عصفور", 12], ["لسان العصفور", "OIL || زيت", 1], ["لسان العصفور", "Sweet Corn, Canned 3KG || ذرة حلوة معلبة ٣ك", 2], ["لسان العصفور", "Fresh Onions || بصل طازج", 1.5], ["لسان العصفور", "Salt || ملح", 0.3], ["لسان العصفور", "Stock Chicken || مرق دجاج", 0.25], ["لسان العصفور", "Bay Leaf || ورق غار", 0.002], ["لسان العصفور", "Pepper Black || فلفل أسود", 0.05], ["لسان العصفور", "Cardamom, Powder || هيل مطحون", 0.035], ["لسان العصفور", "cinnamon || قرفة", 0.03], ["لسان العصفور", "Pellet || جفت", 7.5], ["شوربة البرغل", "Brurghul || برغل", 7.5], ["شوربة البرغل", "Sweet Corn, Canned 3KG || ذرة حلوة معلبة ٣ك", 2], ["شوربة البرغل", "Carrot, Canned 3KG || جزر معلب ٣ك", 1], ["شوربة البرغل", "bell Pepper, Canned 3KG || فلفل رومي معلب ٣ك", 2], ["شوربة البرغل", "OIL || زيت", 0.25], ["شوربة البرغل", "Fresh Onions || بصل طازج", 1.5], ["شوربة البرغل", "Salt || ملح", 0.3], ["شوربة البرغل", "Stock Chicken || مرق دجاج", 0.25], ["شوربة البرغل", "Pepper Black || فلفل أسود", 0.04], ["شوربة البرغل", "Cardamom, Powder || هيل مطحون", 0.01], ["شوربة البرغل", "Spices, All Powder || توابل مشكلة مطحونة", 0.03], ["شوربة البرغل", "Ginger || زنجبيل", 0.01], ["شوربة البرغل", "Pellet || جفت", 7.5]];
 async function loadRecipes() {
   const map = {}, order = [];
-  let t;
-  try { t = await (await fetch(CFG.RECIPES_URL + '&_=' + Date.now(), { cache: 'no-store' })).text(); }
-  catch (e) { throw new Error('ما قدرت أقرأ شيت الوصفات.'); }
-  parseCSV(t).slice(1).forEach(r => {
-    const dish = (r[0] || '').trim(), item = (r[1] || '').trim(); if (!dish || !item) return;
+  BUILTIN_RECIPES.forEach(([dish, item, q]) => {
     if (!map[dish]) { map[dish] = []; order.push(dish); }
-    const p = num(r[2]); map[dish].push({ item, perPot: p > 0 ? p : null });
+    map[dish].push({ item, perPot: q > 0 ? q : null });
   });
+  // شيت الوصفات المنشور: بيضيف بس الطبخات اللي مش موجودة فوق
+  try {
+    const t = await (await fetch(CFG.RECIPES_URL + '&_=' + Date.now(), { cache: 'no-store' })).text();
+    const extra = {};
+    parseCSV(t).slice(1).forEach(r => {
+      const dish = (r[0] || '').trim(), item = (r[1] || '').trim(); if (!dish || !item) return;
+      if (order.some(d => norm(d) === norm(dish)) && !extra[dish]) return;
+      if (!map[dish]) { map[dish] = []; order.push(dish); extra[dish] = 1; }
+      const p = num(r[2]); map[dish].push({ item, perPot: p > 0 ? p : null });
+    });
+  } catch (e) { /* الوصفات المدمجة بتكفي */ }
   return { map, order };
 }
 const sheetTitles = () => D.meta.sheets.map(s => s.properties.title);
@@ -378,15 +423,23 @@ async function reloadDay() {
   day = null; $('save').disabled = true; status('جاري قراءة يوم ' + fmtDay(dt) + '…', 'info');
   try {
     day = await loadDay(k, dt);
-    const names = [day.meal1].concat(String(day.meal2 || '').split('+')).map(x => String(x || '').trim()).filter(Boolean);
-    dishes = names.length ? names.map(n => ({ name: D.dishes.find(d => norm(d) === norm(n)) || n, pots: '' })) : [{ name: '', pots: '' }];
+    const stopped = /متوقف|عطلة/.test(day.status);
+    $('noCookWhy').value = stopped ? day.meal1 : '';
+    const names = (stopped ? [] : [day.meal1]).concat(String(day.meal2 || '').split('+')).map(x => String(x || '').trim()).filter(Boolean);
+    dishes = names.length ? names.map(n => { const p = parseMealPart(n), nm = p.pots != null && names.length > 1 ? p.base : n;
+      return { name: D.dishes.find(d => norm(d) === norm(n)) || D.dishes.find(d => norm(arNorm(d)) === norm(nm)) || n, pots: p.pots != null && names.length > 1 ? p.pots : '' }; }) : [{ name: '', pots: '' }];
     if (dishes.length === 1 && day.pots !== '') dishes[0].pots = day.pots;
     const a = $('addSel'); a.replaceChildren(); opt(a, '', '— اختار صنف —'); day.items.forEach(x => opt(a, x.name, x.name));
     const filled = Object.keys(day.values).length;
     $('dayinfo').textContent = (day.status ? 'حالة المطبخ: ' + day.status + '. ' : '') + 'العمود ' + day.col + ' بتبويب ' + day.tab + '.' + (filled ? ' في ' + filled + ' صنف معبّى من قبل بهاليوم.' : '');
     status('', ''); $('save').disabled = false;
+    $('cooked').value = /متوقف|عطلة/.test(day.status) ? '0' : '1'; cookedUI();
     renderDishes(true);
   } catch (e) { status('❌ ' + e.message, 'err'); }
+}
+function cookedUI() {
+  const no = $('cooked').value === '0';
+  $('cookBox').classList.toggle('hidden', no); $('itemsCard').classList.toggle('hidden', no); $('noCookBox').classList.toggle('hidden', !no);
 }
 const potsTotal = () => dishes.reduce((a, d) => a + (Number(d.pots) > 0 ? Number(d.pots) : 0), 0);
 function renderDishes(fromDay) {
@@ -506,10 +559,14 @@ async function save() {
   const head = {};
   const pots = potsTotal() ? Math.round(potsTotal() * 1000) / 1000 : '';
   if (pots !== '' && String(pots) !== String(day.pots)) head[CFG.ROW_POTS] = pots;
-  const meal1 = names[0], meal2 = names.slice(1).join(' + ');
+  const multi = dishes.filter(d => d.name).length > 1;
+  const lab = d => multi && Number(d.pots) > 0 ? fmtN(Number(d.pots)) + ' ' + d.name : d.name;
+  const named = dishes.filter(d => d.name).map(lab);
+  const meal1 = named[0], meal2 = named.slice(1).join(' + ');
   if (meal1 !== day.meal1) head[CFG.ROW_MEAL1] = meal1;
   if (meal2 && meal2 !== day.meal2) head[CFG.ROW_MEAL2] = meal2;
   if (!meal2 && day.meal2) clears.push(CFG.ROW_MEAL2);
+  if (day.status !== 'فعال') head[CFG.ROW_STATUS] = 'فعال';
   const nW = Object.keys(cells).length, itemClears = clears.filter(r => r >= CFG.ROW_FIRST_ITEM);
   if (!nW && !Object.keys(head).length && !clears.length) return status('ما في إشي جديد تتعبّى.' + (missing.length ? '\n⚠️ مش موجودين بصفحة المطبخ: ' + missing.join('، ') : ''), 'info');
   const delNames = itemClears.map(r => day.items.find(x => x.row === r).name.split('||').pop().trim());
@@ -538,6 +595,169 @@ async function save() {
     if (e.code === 'locked') { status('⛔ لا يمكن التعديل على يوم ' + fmtDay(dt) + '. العمود مقفل، أو ما إلك صلاحية تعدّل عليه.\nإذا لازم تعديل، كلّم المنسق أو المدير.', 'err'); refreshDates(); }
     else status('❌ ' + e.message, 'err');
   } finally { $('save').disabled = false; }
+}
+
+// لم يطبخ: الحالة متوقف، وبينمسح كل إشي بعمود اليوم
+async function saveNoCook() {
+  if (!day) return;
+  const k = $('kitchen').value, dt = $('date').value;
+  if (k !== day.kitchen || dt !== day.date) return status('استنّى لحد ما يخلص تحميل اليوم.', 'info');
+  const why = $('noCookWhy').value.replace(/\s+/g, ' ').trim();
+  if (!why) { $('noCookWhy').focus(); return status('اكتب سبب إنه المطبخ ما طبخ.', 'err'); }
+  const filledRows = day.items.filter(x => day.values[norm(x.name)] !== undefined).map(x => x.row);
+  const headClears = [CFG.ROW_POTS, CFG.ROW_MEAL2].filter(r => ({ [CFG.ROW_POTS]: day.pots, [CFG.ROW_MEAL2]: day.meal2 })[r] !== '');
+  if (day.status === 'متوقف' && day.meal1 === why && !filledRows.length && !headClears.length) return status('اليوم أصلاً مسجّل متوقف بنفس السبب.', 'info');
+  if (!confirm('يوم ' + fmtDay(dt) + ' بمطبخ ' + day.tab + ':\n• الحالة رح تصير "متوقف"\n• السبب مكان الطبخة: ' + why + (filledRows.length ? '\n• رح تنمسح كميات ' + filledRows.length + ' صنف معبّى' : '') + (headClears.length ? '\n• رح تنمسح القدور والطبخة الثانية' : '') + '\nتكمّل؟')) return;
+  $('saveNoCook').disabled = true; status('جاري الحفظ…', 'info');
+  try {
+    const meta = await getMeta(); D.meta = meta;
+    if (day.colNum <= lockedUntil(meta, day.tab) || dt > todayStr()) throw new ApiError('locked', 'locked');
+    const fresh = await loadDay(k, dt);
+    if (fresh.col !== day.col) throw new Error('عمود اليوم تغيّر بالشيت. ما كتبت إشي، جرّب كمان مرة.');
+    const T = sq(day.tab) + '!', C = day.col;
+    const rowsNow = fresh.items.filter(x => fresh.values[norm(x.name)] !== undefined).map(x => x.row);
+    await api(SAPI + CFG.SHEET_ID + '/values:batchUpdate', { method: 'POST', body: JSON.stringify({ valueInputOption: 'USER_ENTERED', data: [{ range: T + C + CFG.ROW_STATUS, values: [['متوقف']] }, { range: T + C + CFG.ROW_MEAL1, values: [[/^[=+\-@]/.test(why) ? "'" + why : why]] }] }) });
+    const clr = [CFG.ROW_POTS, CFG.ROW_MEAL2].concat(rowsNow).map(r => T + C + r);
+    await api(SAPI + CFG.SHEET_ID + '/values:batchClear', { method: 'POST', body: JSON.stringify({ ranges: clr }) });
+    await reloadDay();
+    status('✅ يوم ' + fmtDay(dt) + ' انسجّل "متوقف" (لم يطبخ). السبب: ' + why + (rowsNow.length ? '، وانمسحت كميات ' + rowsNow.length + ' صنف' : '') + '.', 'ok');
+  } catch (e) {
+    if (e.code === 'locked') { status('⛔ لا يمكن التعديل على يوم ' + fmtDay(dt) + '. العمود مقفل، أو ما إلك صلاحية تعدّل عليه.\nإذا لازم تعديل، كلّم المنسق أو المدير.', 'err'); refreshDates(); }
+    else status('❌ ' + e.message, 'err');
+  } finally { $('saveNoCook').disabled = false; }
+}
+
+/* ================== أسماء الطبخات بالشيت ================== */
+const arNorm = t => String(t || '').replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[إأآٱ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/ء|ؤ|ئ/g, '').replace(/[\u064B-\u065F\u0640\u200f\u200e]/g, '');
+// "13 فصولياء خضرا" ← { name, pots }
+function parseMealPart(t) {
+  const x = arNorm(t).replace(/\s+/g, ' ').trim(), m = x.match(/(\d+(?:[.,]\d+)?)/);
+  return { text: String(t || '').trim(), pots: m ? Number(m[1].replace(',', '.')) : null, base: x.replace(/(\d+(?:[.,]\d+)?)/g, '').replace(/\s+/g, ' ').trim() };
+}
+function mealParts(meal1, meal2) {
+  return [meal1].concat(String(meal2 || '').split('+')).map(x => String(x || '').trim()).filter(Boolean).map(parseMealPart);
+}
+const STOP = new Set(['ب', 'و', 'مع', 'خارجي', 'خارج', 'بالصلصه', 'مجمد', 'مجمده', 'طازج', 'معلب', 'معلبه']);
+const toks = t => arNorm(t).replace(/[()\/،,\-]/g, ' ').split(/\s+/).map(w => w.replace(/^(وال|بال|ال|و)/, '')).map(w => w.replace(/اء$/, 'ا').replace(/يا$/, 'ا')).filter(w => w.length > 1 && !STOP.has(w));
+// أسماء شائعة بالشيت ← وصفة المنيو (الترتيب مهم: الأدق أول)
+const ALIAS = [
+  [/فا?صولي?ا+ء?\s*(خضر|مجمد)/, 'فاصوليا خضراء (مجمدة)'], [/فا?صولي?ا/, 'فاصولياء بيضاء'],
+  [/بي?صار.*فول/, 'بيصارة بالفول'], [/بي?صار/, 'بيصارة بالعدس'], [/لوبي?ا/, 'لوبياء باللحم وصلصة الطماطم'],
+  [/اوزي/, 'أرز أوزي'], [/كبس/, 'أرز كبسة'], [/قدر[هة]/, 'أرز قدرة'], [/كاري/, 'أرز بالكاري'],
+  [/مجدر/, 'مجدرة'], [/صوص/, 'صوص المجدرة والكشري'], [/دمس/, 'دمسة عدس'], [/شوربه\s*(ال)?برغل/, 'شوربة البرغل'],
+  [/مفتول.*يخن|يخن.*مفتول/, 'المفتول باليخنة'], [/مفتول|برغل/, 'المفتول المفلفل (برغل)'], [/^(\d+\s*)?يخن[هة]$/, 'يخنة المفتول'],
+  [/عدس\s*بني/, 'دمسة عدس'], [/عدس/, 'عدس أصفر'], [/بازيل/, 'بازيلاء بالجزر والبطاطا'], [/بطاطا|يخن/, 'يخنة بطاطا'],
+  [/معكرون|مكرون/, 'معكرونة بالخضار'], [/لسان/, 'لسان العصفور'], [/بامي/, 'بامية (مجمدة)'], [/ملوخي/, 'ملوخية (مجمدة)'],
+  [/سبانخ/, 'سبانخ (مجمدة)'], [/كوس/, 'كوسا (مجمدة)'], [/زهر/, 'زهرة (مجمدة)'], [/بنجر|شمندر/, 'مخلل بنجر'], [/(^|\s)ا?رز/, 'أرز مبهر']];
+function guessDish(text) {
+  const a = toks(text); if (!a.length) return '';
+  const t = arNorm(text).replace(/\s+/g, ' ').trim();
+  if (!D.dishes.some(d => norm(arNorm(d)) === norm(t))) for (const [re, nm] of ALIAS) if (re.test(t) && D.dishes.includes(nm)) return nm;
+  const exact = D.dishes.find(d => norm(arNorm(d)) === norm(arNorm(text))); if (exact) return exact;
+  let best = '', score = 0;
+  D.dishes.forEach(d => {
+    const b = toks(d); let hit = 0;
+    a.forEach(w => { if (b.some(v => v === w || (w.length > 3 && v.length > 3 && (v.startsWith(w) || w.startsWith(v))))) hit++; });
+    const sc = hit / Math.max(a.length, b.length) + (hit && b[0] && a[0] && (b[0] === a[0]) ? 0.25 : 0);
+    if (hit && sc > score) { score = sc; best = d; }
+  });
+  return best;
+}
+
+/* ================== مقارنة المستهلكات بالوصفة (قراءة بس) ================== */
+let C = null;
+async function cmpRead() {
+  const k = $('cKitchen').value, dt = $('cDate').value;
+  $('cCard').classList.add('hidden'); $('cDishBox').classList.add('hidden'); $('cInfo').textContent = '';
+  if (!k || !dt) return status('اختار المطبخ والتاريخ.', 'err');
+  status('جاري قراءة يوم ' + fmtDay(dt) + '…', 'info');
+  try {
+    const d = await loadDay(k, dt);
+    const filled = Object.keys(d.values).length, stopped = /متوقف|عطلة/.test(d.status);
+    $('cInfo').textContent = 'حالة اليوم: ' + (d.status || '—') + ' · القدور: ' + (d.pots || '—') + ' · الطبخة: ' + ([d.meal1, d.meal2].filter(Boolean).join(' + ') || '—') + ' · أصناف معبّاة: ' + filled;
+    if (stopped) { C = null; return status('اليوم مسجّل ' + d.status + (d.meal1 ? ' — ' + d.meal1 : '') + '، ما في استهلاك نقارنه.', 'info'); }
+    if (!filled) { C = null; return status('ما في ولا كمية معبّاة بهاليوم.', 'info'); }
+    const parts = d.meal1 || d.meal2 ? mealParts(d.meal1, d.meal2) : [{ text: '', pots: null, base: '' }];
+    const total = num(d.pots);
+    if (parts.length === 1 && total) parts[0].pots = total;
+    else if (total) { const miss = parts.filter(p => p.pots == null); if (miss.length === 1) miss[0].pots = Math.max(0, total - parts.reduce((a, p) => a + (p.pots || 0), 0)); }
+    C = { day: d, dishes: parts.map(p => ({ text: p.text, name: guessDish(p.base || p.text), pots: p.pots == null ? '' : p.pots })) };
+    cmpDishes(); $('cDishBox').classList.remove('hidden');
+    const unk = C.dishes.filter(x => !x.name || x.pots === '');
+    status(unk.length ? 'تأكد من الطبخة وعدد القدور قبل التقرير.' : '', unk.length ? 'info' : '');
+    if (!unk.length) cmpRun();
+  } catch (e) { status('❌ ' + e.message, 'err'); }
+}
+function cmpDishes() {
+  const box = $('cDishes'); box.replaceChildren();
+  C.dishes.forEach((x, i) => {
+    const sel = el('select'); opt(sel, '', '— اختار الوصفة —'); D.dishes.forEach(n => opt(sel, n, n)); sel.value = x.name;
+    sel.onchange = () => { x.name = sel.value; };
+    const inp = el('input', { type: 'number', step: 'any', min: '0', placeholder: 'قدور', inputmode: 'decimal' }); inp.value = x.pots;
+    inp.oninput = () => { x.pots = inp.value; };
+    const del = el('button', { class: 'btn sec', style: 'margin-top:0;flex:0 0 auto' }, '✕'); del.onclick = () => { C.dishes.splice(i, 1); cmpDishes(); };
+    const r = el('div', { class: 'r2' }); sel.style.flex = '3'; inp.style.flex = '1'; r.append(sel, inp); if (C.dishes.length > 1) r.append(del);
+    box.append(r);
+    if (x.text) box.append(el('div', { class: 'hint' }, 'بالشيت: ' + x.text));
+  });
+  const add = el('button', { class: 'btn sec' }, '+ طبخة'); add.onclick = () => { C.dishes.push({ text: '', name: '', pots: '' }); cmpDishes(); }; box.append(add);
+}
+function cmpRun() {
+  if (!C) return;
+  const ds = C.dishes.filter(x => x.name);
+  if (!ds.length) return status('اختار الوصفة.', 'err');
+  if (ds.some(x => !(Number(x.pots) > 0))) return status('اكتب عدد القدور لكل طبخة.', 'err');
+  const tol = Math.max(0, num($('cTol').value) || 0) / 100, d = C.day;
+  const exp = {}, src = {};
+  ds.forEach(x => (D.recipes[x.name] || []).forEach(r => {
+    if (!r.perPot) return; const k = norm(r.item);
+    exp[k] = (exp[k] || 0) + r.perPot * Number(x.pots);
+    (src[k] = src[k] || []).push(r.perPot + '×' + x.pots + (ds.length > 1 ? ' ' + x.name : ''));
+  }));
+  const byKey = {}; d.items.forEach(x => { byKey[norm(x.name)] = x; });
+  const lines = [], notIn = [];
+  Object.keys(exp).forEach(k => { if (!byKey[k]) notIn.push(k); });
+  d.items.forEach(x => {
+    const k = norm(x.name), e = exp[k], a = num(d.values[k]);
+    if (e == null && (a == null || a === 0)) return;
+    const act = a || 0, diff = act - (e || 0), pct = e ? diff / e : null;
+    let st, cls;
+    if (e == null) { st = 'خارج الوصفة'; cls = 'x'; }
+    else if (!act) { st = 'ما انصرف'; cls = 'dn'; }
+    else if (Math.abs(pct) <= tol + 1e-9) { st = 'مطابق'; cls = 'ok'; }
+    else if (diff > 0) { st = 'زيادة'; cls = 'up'; }
+    else { st = 'نقص'; cls = 'dn'; }
+    lines.push({ name: x.name, unit: x.unit, e, act, diff, pct, st, cls, src: (src[k] || []).join(' + ') });
+  });
+  const order = { up: 0, dn: 1, x: 2, ok: 3 }; lines.sort((a, b) => order[a.cls] - order[b.cls]);
+  const tb = $('ctb'); tb.replaceChildren();
+  const short = n => String(n).split('||').pop().trim();
+  lines.forEach(l => {
+    const tr = el('tr');
+    const td0 = el('td'); td0.append(document.createTextNode(short(l.name))); td0.append(el('small', { style: 'display:block;color:#889' }, (l.unit || '') + (l.src ? ' · ' + l.src : '')));
+    tr.append(td0, el('td', null, l.e == null ? '—' : fmtN(l.e)), el('td', null, fmtN(l.act)),
+      el('td', { class: l.cls }, (l.diff > 0 ? '+' : '') + fmtN(l.diff) + (l.pct != null && l.act ? ' (' + (l.pct > 0 ? '+' : '') + Math.round(l.pct * 100) + '%)' : '')),
+      el('td', { class: l.cls }, l.st));
+    tb.append(tr);
+  });
+  const cnt = c => lines.filter(l => l.cls === c).length;
+  const nUp = cnt('up'), nDn = lines.filter(l => l.cls === 'dn').length, nX = cnt('x'), nOk = cnt('ok');
+  $('cSum').textContent = d.kitchen + ' — ' + fmtDay(d.date) + ' — ' + ds.map(x => x.name + ' (' + x.pots + ' قدر)').join(' + ') + '\n' +
+    '✅ مطابق: ' + nOk + ' · 🔺 زيادة: ' + nUp + ' · 🔻 نقص/ما انصرف: ' + nDn + ' · ➕ خارج الوصفة: ' + nX + ' · السماح ±' + Math.round(tol * 100) + '%';
+  $('cSum').style.whiteSpace = 'pre-line';
+  $('cNotes').textContent = notIn.length ? '⚠️ أصناف بالوصفة مش موجودة بصفحة المطبخ: ' + notIn.map(short).join('، ') : '';
+  C.report = { lines, ds, tol, notIn };
+  $('cCard').classList.remove('hidden'); status('', '');
+}
+function cmpText() {
+  const R = C.report, d = C.day, short = n => String(n).split('||').pop().trim();
+  const out = ['*مقارنة المستهلكات بالوصفة*', d.kitchen + ' — ' + fmtDay(d.date), R.ds.map(x => x.name + ' (' + x.pots + ' قدر)').join(' + '), ''];
+  const grp = (cls, title) => { const L = R.lines.filter(l => l.cls === cls); if (!L.length) return; out.push(title);
+    L.forEach(l => out.push('• ' + short(l.name) + ': الوصفة ' + (l.e == null ? '—' : fmtN(l.e)) + '، المصروف ' + fmtN(l.act) + ' ' + (l.unit || '') + ' → ' + (l.diff > 0 ? '+' : '') + fmtN(l.diff) + (l.pct != null && l.act ? ' (' + (l.pct > 0 ? '+' : '') + Math.round(l.pct * 100) + '%)' : '') + (l.st === 'ما انصرف' ? ' (ما انصرف)' : ''))); out.push(''); };
+  grp('up', '🔺 زيادة عن الوصفة:'); grp('dn', '🔻 نقص عن الوصفة:'); grp('x', '➕ خارج الوصفة:');
+  out.push('✅ مطابق: ' + R.lines.filter(l => l.cls === 'ok').length + ' صنف (السماح ±' + Math.round(R.tol * 100) + '%)');
+  if (R.notIn.length) out.push('⚠️ مش موجود بصفحة المطبخ: ' + R.notIn.map(short).join('، '));
+  return out.join('\n');
 }
 
 /* ================== مطابقة الجرد (قراءة بس) ================== */
@@ -891,7 +1111,7 @@ async function lUnapprove() {
 /* ================== تشغيل ================== */
 function setMode(m) {
   document.querySelectorAll('.mode').forEach(b => b.classList.toggle('on', b.dataset.m === m));
-  $('fill').classList.toggle('hidden', m !== 'fill'); $('jard').classList.toggle('hidden', m !== 'jard'); $('log').classList.toggle('hidden', m !== 'log');
+  $('fill').classList.toggle('hidden', m !== 'fill'); $('jard').classList.toggle('hidden', m !== 'jard'); $('log').classList.toggle('hidden', m !== 'log'); $('cmp').classList.toggle('hidden', m !== 'cmp');
   if (m === 'log') logList();
   status('', '');
 }
@@ -909,8 +1129,9 @@ async function start(interactive) {
     $('sheetName').className = 'sheetName' + (isMain ? '' : ' warn');
     if (!D.kitchens.length) return status('ما في مطابخ مربوطة فيك بتبويب الفريق. كلّم المدير.', 'err');
     if (!D.dishes.length) status('شيت الوصفات فاضي.', 'info'); else status('', '');
-    ['kitchen', 'jKitchen'].forEach(id => { const s = $(id); s.replaceChildren(); D.kitchens.forEach(x => opt(s, x.name, x.name + (x.status && x.status !== 'فعال' ? ' (' + x.status + ')' : ''))); });
-    const last = LS.get('kitchen', ''); if (D.kitchens.some(x => x.name === last)) { $('kitchen').value = last; $('jKitchen').value = last; }
+    ['kitchen', 'jKitchen', 'cKitchen'].forEach(id => { const s = $(id); s.replaceChildren(); D.kitchens.forEach(x => opt(s, x.name, x.name + (x.status && x.status !== 'فعال' ? ' (' + x.status + ')' : ''))); });
+    const last = LS.get('kitchen', ''); if (D.kitchens.some(x => x.name === last)) { $('kitchen').value = last; $('jKitchen').value = last; $('cKitchen').value = last; }
+    { const y = new Date(); y.setDate(y.getDate() - 1); $('cDate').value = dayStr(y); $('cDate').max = todayStr(); }
     $('jDate').value = todayStr(); $('jDate').max = todayStr();
     await refreshDates();
   } catch (e) {
@@ -936,9 +1157,16 @@ window.addEventListener('load', () => {
   document.querySelectorAll('.mode').forEach(b => b.onclick = () => setMode(b.dataset.m));
   $('kitchen').onchange = () => { LS.set('kitchen', $('kitchen').value); refreshDates(); };
   $('date').onchange = reloadDay;
+  $('cooked').onchange = cookedUI; $('saveNoCook').onclick = saveNoCook;
   $('addDish').onclick = () => { dishes.push({ name: '', pots: '' }); renderDishes(); };
   $('addBtn').onclick = () => { const v = $('addSel').value; if (!v) return; addRow(v, '', null, true); $('addSel').value = ''; render(); };
   $('save').onclick = save;
+  $('cRead').onclick = cmpRead; $('cRun').onclick = cmpRun;
+  ['cKitchen', 'cDate'].forEach(id => $(id).onchange = () => { C = null; $('cCard').classList.add('hidden'); $('cDishBox').classList.add('hidden'); $('cInfo').textContent = ''; });
+  $('cTol').oninput = () => { if (C && C.report) cmpRun(); };
+  $('cCopy').onclick = async () => { if (!C || !C.report) return; const t = cmpText();
+    try { await navigator.clipboard.writeText(t); status('✅ انسخ التقرير. الصقه بواتساب.', 'ok'); }
+    catch (e) { const ta = el('textarea'); ta.value = t; document.body.append(ta); ta.select(); try { document.execCommand('copy'); status('✅ انسخ التقرير.', 'ok'); } catch (x) { status('ما قدرت أنسخ.', 'err'); } ta.remove(); } };
   const resetJ = () => { J = null; $('jCard').classList.add('hidden'); $('jInfo').textContent = ''; };
   $('jKitchen').onchange = $('jDate').onchange = $('jWhen').onchange = resetJ;
   $('jCalc').onclick = jardCalc; $('jZero').onchange = jardRender; $('jSave').onclick = jardSave;
