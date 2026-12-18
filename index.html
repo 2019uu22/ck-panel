@@ -120,6 +120,23 @@
   .bar span{position:absolute;top:0;right:0;height:100%;border-radius:6px}
   .bar i{position:absolute;top:-3px;width:2px;height:14px;background:#33475b;border-radius:1px}
   .cc.ok .bar span{background:#3fbf6f} .cc.up .bar span{background:#ef6a5b} .cc.dn .bar span{background:#f0a04b} .cc.x .bar span{background:#a07ee0}
+  .tile.no{background:#eef2f6;color:#5b6b7b}
+  #cTiles{grid-template-columns:repeat(5,1fr)} #cTiles .tile span{font-size:10.5px}
+  .cover{background:#f5f8fb;border-radius:10px;padding:8px 10px;margin-top:8px;font-size:13.5px;line-height:1.7}
+  .cover b{color:var(--pri)}
+  .ctw{overflow-x:auto;margin:0 -4px}
+  table.ct{width:100%;border-collapse:separate;border-spacing:0;font-size:14px}
+  table.ct th{position:sticky;top:0;background:#f2f6fa;color:#506070;font-size:12px;font-weight:bold;padding:8px 4px;text-align:center;border-bottom:1px solid var(--line)}
+  table.ct th:first-child{text-align:right;border-radius:0 8px 0 0} table.ct th:last-child{border-radius:8px 0 0 0}
+  table.ct td{padding:9px 4px;text-align:center;border-bottom:1px solid var(--line);white-space:nowrap;font-variant-numeric:tabular-nums}
+  table.ct td.n{text-align:right;white-space:normal;border-right:4px solid transparent;padding-right:8px}
+  table.ct td.n b{display:block;font-weight:normal;font-size:14px} table.ct td.n small{font-size:11px;font-weight:bold}
+  table.ct tr.ok td.n{border-right-color:#3fbf6f} table.ct tr.up td.n{border-right-color:#ef6a5b} table.ct tr.dn td.n{border-right-color:#f0a04b} table.ct tr.x td.n{border-right-color:#a07ee0} table.ct tr.no td.n{border-right-color:#b8c3ce}
+  table.ct tr.ok small{color:var(--ok)} table.ct tr.up small{color:var(--up)} table.ct tr.dn small{color:var(--dn)} table.ct tr.x small{color:var(--x)} table.ct tr.no small{color:#6b7a89}
+  table.ct tr.up td.v{color:var(--up);font-weight:bold} table.ct tr.dn td.v{color:var(--dn);font-weight:bold} table.ct tr.ok td.v{color:var(--ok)} table.ct tr.no td.v{color:#6b7a89} table.ct tr.x td.v{color:var(--x)}
+  table.ct td.u{color:#9aa5b1;font-size:11px}
+  table.ct td:not(.n){direction:ltr;unicode-bidi:isolate}
+  .jc .pill,.tile b{direction:ltr;unicode-bidi:isolate}
   /* الجرد */
   .jc{padding:10px 2px;border-bottom:1px solid var(--line)} .jc:last-child{border-bottom:0}
   .jc .row{display:flex;align-items:center;gap:8px}
@@ -830,12 +847,15 @@ function cmpDishes() {
     sel.onchange = () => { x.name = sel.value; };
     const inp = el('input', { type: 'number', step: 'any', min: '0', placeholder: 'قدور', inputmode: 'decimal' }); inp.value = x.pots;
     inp.oninput = () => { x.pots = inp.value; };
-    const del = el('button', { class: 'btn sec', style: 'margin-top:0;flex:0 0 auto' }, '✕'); del.onclick = () => { C.dishes.splice(i, 1); cmpDishes(); };
-    const r = el('div', { class: 'r2' }); sel.style.flex = '3'; inp.style.flex = '1'; r.append(sel, inp); if (C.dishes.length > 1) r.append(del);
+    const del = el('button', { class: 'rm', type: 'button', title: 'شيل' }, '×'); del.onclick = () => { C.dishes.splice(i, 1); cmpDishes(); };
+    const bump = k => { const v = Math.max(0, (num(inp.value) || 0) + k); inp.value = v || ''; inp.oninput(); };
+    const mi = el('button', { type: 'button' }, '−'), pl = el('button', { type: 'button' }, '+'); mi.onclick = () => bump(-1); pl.onclick = () => bump(1);
+    const stp = el('div', { class: 'stp' }); stp.append(pl, inp, mi);
+    const r = el('div', { class: 'dr' }); r.append(sel, stp); if (C.dishes.length > 1) r.append(del);
     box.append(r);
     if (x.text) box.append(el('div', { class: 'hint' }, 'بالشيت: ' + x.text));
   });
-  const add = el('button', { class: 'btn sec' }, '+ طبخة'); add.onclick = () => { C.dishes.push({ text: '', name: '', pots: '' }); cmpDishes(); }; box.append(add);
+  const add = el('button', { class: 'btn sec', style: 'width:auto;padding:8px 14px;font-size:14px' }, '+ طبخة'); add.onclick = () => { C.dishes.push({ text: '', name: '', pots: '' }); cmpDishes(); }; box.append(add);
 }
 function cmpRun() {
   if (!C) return;
@@ -859,38 +879,47 @@ function cmpRun() {
     const act = a || 0, diff = act - (e || 0), pct = e ? diff / e : null;
     let st, cls;
     if (e == null) { st = 'خارج الوصفة'; cls = 'x'; }
-    else if (!act) { st = 'ما انصرف'; cls = 'dn'; }
+    else if (!act) { st = 'ما انصرف'; cls = 'no'; }
     else if (Math.abs(pct) <= tol + 1e-9) { st = 'مطابق'; cls = 'ok'; }
     else if (diff > 0) { st = 'زيادة'; cls = 'up'; }
     else { st = 'نقص'; cls = 'dn'; }
     lines.push({ name: x.name, unit: x.unit, e, act, diff, pct, st, cls, src: (src[k] || []).join(' + ') });
   });
-  const order = { up: 0, dn: 1, x: 2, ok: 3 }; lines.sort((a, b) => order[a.cls] - order[b.cls] || Math.abs(b.pct || 0) - Math.abs(a.pct || 0));
+  const order = { up: 0, dn: 1, no: 2, x: 3, ok: 4 }; lines.sort((a, b) => order[a.cls] - order[b.cls] || Math.abs(b.pct || 0) - Math.abs(a.pct || 0));
   const short = n => shortName(n);
   const cnt = c => lines.filter(l => l.cls === c).length;
   $('cTitle').textContent = d.kitchen + ' · ' + fmtDay(d.date);
   $('cSub').textContent = ds.map(x => x.name + ' — ' + x.pots + ' قدر').join(' + ') + ' · السماح ±' + Math.round(tol * 100) + '%';
   const tiles = $('cTiles'); tiles.replaceChildren();
-  [['ok', 'مطابق'], ['up', 'زيادة'], ['dn', 'نقص'], ['x', 'خارج الوصفة']].forEach(([c, t]) => {
-    const b = el('button', { class: 'tile ' + c + (C.filter === c ? ' on' : '') }); b.append(el('b', null, cnt(c)), el('span', null, t));
+  const NAMES = { ok: 'مطابق', up: 'زيادة', dn: 'نقص', no: 'ما انصرف', x: 'خارج الوصفة' };
+  ['ok', 'up', 'dn', 'no', 'x'].forEach(c => {
+    const b = el('button', { class: 'tile ' + c + (C.filter === c ? ' on' : '') }); b.append(el('b', null, cnt(c)), el('span', null, NAMES[c]));
     b.onclick = () => { C.filter = C.filter === c ? '' : c; cmpRun(); }; tiles.append(b);
   });
-  $('cSum').textContent = C.filter ? 'معروض: ' + { ok: 'المطابق', up: 'الزيادة', dn: 'النقص', x: 'خارج الوصفة' }[C.filter] + ' بس. اكبس مرة ثانية لتشوف الكل.' : '';
+  // التغطية: كم صنف من الوصفة انسجّل
+  const recN = lines.filter(l => l.e != null).length + notIn.length, recDone = lines.filter(l => l.e != null && l.act).length;
+  const cov = $('cSum'); cov.className = 'cover'; cov.replaceChildren();
+  cov.append(document.createTextNode('📋 انسجّل '), el('b', null, recDone + ' من ' + recN), document.createTextNode(' صنف بالوصفة' + (recN ? ' (' + Math.round(recDone / recN * 100) + '%)' : '') + '، و'),
+    el('b', null, String(cnt('x'))), document.createTextNode(' صنف خارج الوصفة. المجموع المصروف: ' + lines.filter(l => l.act).length + ' صنف.'));
+  if (C.filter) cov.append(el('div', { style: 'color:#6b7a89;font-size:12px' }, 'معروض: ' + NAMES[C.filter] + ' بس. اكبس المربع مرة ثانية لتشوف الكل.'));
   const tb = $('ctb'); tb.replaceChildren();
   const shown = lines.filter(l => !C.filter || l.cls === C.filter);
-  if (!shown.length) tb.append(el('div', { class: 'empty' }, 'ما في أصناف هون.'));
-  shown.forEach(l => {
-    const c = el('div', { class: 'cc ' + l.cls });
-    const pct = l.pct != null && l.act ? ' ' + (l.pct > 0 ? '+' : '') + Math.round(l.pct * 100) + '%' : '';
-    const top = el('div', { class: 'top' }); top.append(el('b', null, short(l.name)), el('span', { class: 'pill ' + l.cls }, l.st + (l.cls === 'up' || (l.cls === 'dn' && l.act) ? pct : '')));
-    c.append(top);
-    const mx = Math.max(l.e || 0, l.act || 0) * 1.08 || 1, bar = el('div', { class: 'bar' });
-    const fill = el('span'); fill.style.width = Math.min(100, (l.act || 0) / mx * 100) + '%'; bar.append(fill);
-    if (l.e != null) { const m = el('i'); m.style.right = 'calc(' + Math.min(100, l.e / mx * 100) + '% - 1px)'; m.title = 'الوصفة'; bar.append(m); }
-    c.append(bar);
-    c.append(el('small', null, (l.e == null ? 'مش بالوصفة' : 'الوصفة ' + fmtN(l.e)) + ' · المصروف ' + fmtN(l.act) + ' ' + (l.unit || '') + (l.e != null ? ' · الفرق ' + (l.diff > 0 ? '+' : '') + fmtN(l.diff) : '') + (l.src && ds.length > 1 ? ' · ' + l.src : '')));
-    tb.append(c);
-  });
+  if (!shown.length) { tb.append(el('div', { class: 'empty' }, 'ما في أصناف هون.')); }
+  else {
+    const tbl = el('table', { class: 'ct' }), th = el('thead'), hr = el('tr');
+    ['الصنف', 'الوصفة', 'المصروف', 'الفرق', 'النسبة'].forEach(t => hr.append(el('th', null, t))); th.append(hr); tbl.append(th);
+    const body = el('tbody');
+    shown.forEach(l => {
+      const tr = el('tr', { class: l.cls });
+      const n = el('td', { class: 'n' }); n.append(el('b', null, short(l.name)), el('small', null, l.st + (l.unit ? ' · ' + l.unit : '')));
+      const pct = l.pct != null ? (l.pct > 0 ? '+' : '') + Math.round(l.pct * 100) + '%' : '—';
+      tr.append(n, el('td', null, l.e == null ? '—' : fmtN(l.e)), el('td', null, fmtN(l.act)),
+        el('td', { class: 'v' }, l.e == null ? '+' + fmtN(l.act) : (l.diff > 0 ? '+' : '') + fmtN(l.diff)), el('td', { class: 'v' }, pct));
+      if (l.src && ds.length > 1) tr.title = l.src;
+      body.append(tr);
+    });
+    tbl.append(body); const w = el('div', { class: 'ctw' }); w.append(tbl); tb.append(w);
+  }
   $('cNotes').textContent = notIn.length ? '⚠️ أصناف بالوصفة مش موجودة بصفحة المطبخ: ' + notIn.map(short).join('، ') : '';
   C.report = { lines, ds, tol, notIn };
   $('cCard').classList.remove('hidden'); status('', '');
@@ -899,8 +928,10 @@ function cmpText() {
   const R = C.report, d = C.day, short = n => String(n).split('||').pop().trim();
   const out = ['*مقارنة المستهلكات بالوصفة*', d.kitchen + ' — ' + fmtDay(d.date), R.ds.map(x => x.name + ' (' + x.pots + ' قدر)').join(' + '), ''];
   const grp = (cls, title) => { const L = R.lines.filter(l => l.cls === cls); if (!L.length) return; out.push(title);
-    L.forEach(l => out.push('• ' + short(l.name) + ': الوصفة ' + (l.e == null ? '—' : fmtN(l.e)) + '، المصروف ' + fmtN(l.act) + ' ' + (l.unit || '') + ' → ' + (l.diff > 0 ? '+' : '') + fmtN(l.diff) + (l.pct != null && l.act ? ' (' + (l.pct > 0 ? '+' : '') + Math.round(l.pct * 100) + '%)' : '') + (l.st === 'ما انصرف' ? ' (ما انصرف)' : ''))); out.push(''); };
-  grp('up', '🔺 زيادة عن الوصفة:'); grp('dn', '🔻 نقص عن الوصفة:'); grp('x', '➕ خارج الوصفة:');
+    L.forEach(l => out.push('• ' + short(l.name) + ': الوصفة ' + (l.e == null ? '—' : fmtN(l.e)) + '، المصروف ' + fmtN(l.act) + ' ' + (l.unit || '') + ' → ' + (l.diff > 0 ? '+' : '') + fmtN(l.diff) + (l.pct != null && l.act ? ' (' + (l.pct > 0 ? '+' : '') + Math.round(l.pct * 100) + '%)' : ''))); out.push(''); };
+  const recN = R.lines.filter(l => l.e != null).length + R.notIn.length, recDone = R.lines.filter(l => l.e != null && l.act).length;
+  out.push('📋 انسجّل ' + recDone + ' من ' + recN + ' صنف بالوصفة، و' + R.lines.filter(l => l.cls === 'x').length + ' خارج الوصفة', '');
+  grp('up', '🔺 زيادة عن الوصفة:'); grp('dn', '🔻 نقص عن الوصفة:'); grp('no', '⭕ ما انصرف (موجود بالوصفة):'); grp('x', '➕ خارج الوصفة:');
   out.push('✅ مطابق: ' + R.lines.filter(l => l.cls === 'ok').length + ' صنف (السماح ±' + Math.round(R.tol * 100) + '%)');
   if (R.notIn.length) out.push('⚠️ مش موجود بصفحة المطبخ: ' + R.notIn.map(short).join('، '));
   return out.join('\n');
