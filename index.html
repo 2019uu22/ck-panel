@@ -174,6 +174,7 @@
       <button class="mode" data-m="jard">جرد</button>
       <button class="mode" data-m="log">السجل</button>
       <button class="mode" data-m="cmp">مقارنة</button>
+      <button class="mode hidden" data-m="grants" id="gMode">صلاحيات</button>
     </div>
 
     <!-- تعبئة الاستهلاك -->
@@ -242,6 +243,21 @@
     </div>
 
     <!-- مطابقة الجرد -->
+    <!-- صلاحيات مؤقتة (للمدير) -->
+    <div id="grants" class="hidden">
+      <div class="card">
+        <div class="step"><i>+</i> صلاحية مؤقتة جديدة</div>
+        <label>المراقب</label><select id="gWho"></select>
+        <label>المطبخ</label><select id="gKitchen"></select>
+        <label>شو بيقدر يعمل</label><select id="gKind"></select>
+        <div class="r2"><div><label>من</label><input type="date" id="gFrom"></div><div><label>لحد (آخر يوم)</label><input type="date" id="gTo"></div></div>
+        <label>ملاحظة (اختياري)</label><input id="gNote" placeholder="مثلاً: بدل المراقبة بإجازة">
+        <button class="btn go" id="gAdd">إعطاء الصلاحية</button>
+        <div class="hint">ما بيتغيّر إشي بشيت المخزون ولا بتبويب الفريق. الصلاحية بتنحفظ بملف لحاله بدرايفك، وبتنتهي لحالها بعد آخر يوم. "الكل" بيحتاج يكون المراقب إله صلاحية تعديل على تبويب المطبخ بالشيت.</div>
+      </div>
+      <div class="card"><div class="step"><i>☰</i> الصلاحيات</div><div id="gList"></div></div>
+    </div>
+
     <!-- مقارنة المستهلكات بالوصفة (قراءة بس) -->
     <div id="cmp" class="hidden">
       <div class="card">
@@ -443,8 +459,17 @@ async function loadAll() {
     if (ok) kitchens.push({ name, status: String(r[16] || '').trim(), coord: String(r[14] || '').trim() });
   });
   const admins = rows.filter(r => String(r[1] || '').trim() === 'مدير' && r[2]).map(r => String(r[2]).trim());
-  const rec = await loadRecipes();
-  D = { user, kitchens, admins, team: rows, recipes: rec.map, dishes: rec.order, meta, tabs: {} };
+  const [rec, grants] = await Promise.all([loadRecipes(), loadGrants().catch(() => null)]);
+  // صلاحيات مؤقتة: مطابخ زيادة لهالمراقب لفترة محددة، بدون أي تعديل على شيت المخزون
+  const today = todayStr();
+  (grants ? grants.rows : []).forEach(g => {
+    if (norm(g.email) !== email || g.from > today || g.to < today) return;
+    const r = rows.find(r => norm(r[11]) === norm(g.kitchen)); if (!r) return;
+    const k = kitchens.find(k => norm(k.name) === norm(g.kitchen));
+    if (k) { if (k.temp && GRANT_RANK[g.kind] > GRANT_RANK[k.temp.kind]) k.temp = g; return; }
+    kitchens.push({ name: String(r[11]).trim(), status: String(r[16] || '').trim(), coord: String(r[14] || '').trim(), temp: g });
+  });
+  D = { user, kitchens, admins, team: rows, recipes: rec.map, dishes: rec.order, meta, tabs: {}, grants };
 }
 // الوصفات المعتمدة (المنيو الموحد — ديسمبر 2026): [الطبخة، الصنف، الكمية لكل قدر]
 // الصنف اللي أوله ~ لسا مش بالستوك وقت كتابة الوصفة: بيدوّر عليه بالاسم العربي بصفحة المطبخ،
@@ -777,6 +802,86 @@ async function saveNoCook() {
     if (e.code === 'locked') { status('⛔ لا يمكن التعديل على يوم ' + fmtDay(dt) + '. العمود مقفل، أو ما إلك صلاحية تعدّل عليه.\nإذا لازم تعديل، كلّم المنسق أو المدير.', 'err'); refreshDates(); }
     else status('❌ ' + e.message, 'err');
   } finally { $('saveNoCook').disabled = false; }
+}
+
+/* ================== صلاحيات مؤقتة (ملف لحاله، مش بشيت المخزون) ================== */
+const GTAB = 'المؤقتة', GRANT_KINDS = ['جرد', 'جرد ومقارنة', 'الكل (تعبئة وجرد ومقارنة)'], GRANT_RANK = { 'جرد': 1, 'جرد ومقارنة': 2, 'الكل (تعبئة وجرد ومقارنة)': 3 };
+const canDo = (k, what) => !k || !k.temp || (what === 'jard') || (what === 'cmp' && GRANT_RANK[k.temp.kind] >= 2) || (what === 'fill' && GRANT_RANK[k.temp.kind] >= 3);
+async function findGrantsFile() {
+  const q = "properties has { key='ckGrants' and value='1' } and trashed=false and mimeType='application/vnd.google-apps.spreadsheet'";
+  const j = await api(DRV + '?pageSize=10&orderBy=createdTime&fields=' + encodeURIComponent('files(id,ownedByMe)') + '&q=' + encodeURIComponent(q));
+  return (j.files || [])[0] || null;
+}
+async function loadGrants() {
+  const f = await findGrantsFile(); if (!f) return { fileId: null, rows: [] };
+  const v = await api(F(f.id, '/values/' + encodeURIComponent(sq(GTAB) + '!A2:H500') + '?valueRenderOption=FORMATTED_VALUE'));
+  const rows = (v.values || []).map((r, i) => ({ row: i + 2, email: String(r[0] || '').trim(), kitchen: String(r[1] || '').trim(), kind: String(r[2] || 'جرد').trim(), from: String(r[3] || '').trim(), to: String(r[4] || '').trim(), note: String(r[5] || ''), by: String(r[6] || ''), at: String(r[7] || '') }))
+    .filter(g => g.email && g.kitchen && /^\d{4}-\d\d-\d\d$/.test(g.from) && /^\d{4}-\d\d-\d\d$/.test(g.to));
+  return { fileId: f.id, rows };
+}
+async function ensureGrantsFile() {
+  if (D.grants && D.grants.fileId) return D.grants.fileId;
+  const f = await findGrantsFile(); if (f) return (D.grants = { fileId: f.id, rows: [] }).fileId;
+  const ss = await api(SAPI, { method: 'POST', body: JSON.stringify({ properties: { title: 'صلاحيات مؤقتة — لوحة المطابخ', locale: 'en_US' }, sheets: [{ properties: { title: GTAB, rightToLeft: true, gridProperties: { frozenRowCount: 1 } } }] }) });
+  await api(F(ss.spreadsheetId, '/values/' + encodeURIComponent(sq(GTAB) + '!A1:H1') + '?valueInputOption=RAW'), { method: 'PUT', body: JSON.stringify({ values: [['الإيميل', 'المطبخ', 'الصلاحية', 'من', 'لحد', 'ملاحظة', 'أضافه', 'وقت الإضافة']] }) });
+  await api(DRV + '/' + ss.spreadsheetId + '?fields=id', { method: 'PATCH', body: JSON.stringify({ properties: { ckGrants: '1' } }) });
+  await shareWith(ss.spreadsheetId, D.admins.filter(e => norm(e) !== norm(D.user.email)), 'writer');
+  D.grants = { fileId: ss.spreadsheetId, rows: [] };
+  return ss.spreadsheetId;
+}
+function gRender() {
+  const box = $('gList'); box.replaceChildren();
+  const today = todayStr(), rows = (D.grants && D.grants.rows) || [];
+  if (!rows.length) { box.append(el('div', { class: 'empty' }, 'ما في صلاحيات مؤقتة.')); return; }
+  const nameOf = e => { const r = D.team.find(r => norm(r[2]) === norm(e)); return r ? String(r[0]).trim() : e; };
+  rows.slice().sort((a, b) => (b.to >= today) - (a.to >= today) || a.from.localeCompare(b.from)).forEach(g => {
+    const st = g.to < today ? ['منتهية', 'z'] : g.from > today ? ['لسا ما بلّشت', 'dn'] : ['فعّالة', 'ok'];
+    const c = el('div', { class: 'jl' + (st[1] === 'ok' ? ' a' : ''), style: 'margin-top:8px;cursor:default;' + (st[1] === 'z' ? 'opacity:.55;border-right-color:#c9d3df' : '') });
+    const inf = el('div', { class: 'inf' });
+    const l1 = el('div'); l1.append(el('b', null, nameOf(g.email) + ' '), el('span', { class: 'pill ' + st[1] }, st[0])); inf.append(l1);
+    inf.append(el('small', null, '🍲 ' + g.kitchen + ' · ' + g.kind));
+    inf.append(el('small', null, '📅 ' + fmtDay(g.from) + (g.to !== g.from ? ' ← ' + fmtDay(g.to) : '') + (g.note ? ' · ' + g.note : '')));
+    const del = el('button', { class: 'rm', type: 'button', title: 'إلغاء' }, '×');
+    del.onclick = () => gDelete(g);
+    c.append(inf, del); box.append(c);
+  });
+}
+async function gOpen() {
+  const ws = $('gWho'); if (!ws.options.length) {
+    opt(ws, '', '— اختار المراقب —');
+    D.team.filter(r => r[2] && norm(r[5]) !== 'لا' && r[0]).forEach(r => opt(ws, String(r[2]).trim(), String(r[0]).trim() + ' — ' + String(r[1] || '').trim()));
+    const ks = $('gKitchen'); opt(ks, '', '— اختار المطبخ —'); D.team.filter(r => String(r[11] || '').trim()).forEach(r => opt(ks, String(r[11]).trim(), String(r[11]).trim()));
+    const kd = $('gKind'); GRANT_KINDS.forEach(k => opt(kd, k, k));
+    $('gFrom').value = todayStr(); const t = new Date(); t.setDate(t.getDate() + 2); $('gTo').value = dayStr(t);
+  }
+  status('جاري تحميل الصلاحيات…', 'info');
+  try { D.grants = await loadGrants(); gRender(); status('', ''); } catch (e) { status('❌ ' + e.message, 'err'); }
+}
+async function gAdd() {
+  const email = $('gWho').value, kitchen = $('gKitchen').value, kind = $('gKind').value, from = $('gFrom').value, to = $('gTo').value, note = $('gNote').value.trim();
+  if (!email || !kitchen) return status('اختار المراقب والمطبخ.', 'err');
+  if (!from || !to || to < from) return status('تاريخ "لحد" لازم يكون بعد "من".', 'err');
+  if (to < todayStr()) return status('الفترة خلصت. اختار تاريخ لسا ما إجا.', 'err');
+  const r = D.team.find(r => norm(r[11]) === norm(kitchen)), nm = D.team.find(x => norm(x[2]) === norm(email));
+  if (r && nm && [r[12], r[13], r[14]].some(x => norm(x) === norm(nm[0])) && GRANT_RANK[kind] < 3) return status('هاد المراقب أصلاً إله صلاحية على هالمطبخ بتبويب الفريق.', 'info');
+  $('gAdd').disabled = true; status('جاري الإضافة…', 'info');
+  try {
+    const id = await ensureGrantsFile();
+    await api(F(id, '/values/' + encodeURIComponent(sq(GTAB) + '!A:H') + ':append?valueInputOption=RAW&insertDataOption=INSERT_ROWS'), { method: 'POST',
+      body: JSON.stringify({ values: [[email, kitchen, kind, from, to, note, D.user.name, new Date().toLocaleString('en-GB')]] }) });
+    const fails = norm(email) === norm(D.user.email) ? [] : await shareWith(id, [email], 'reader');
+    $('gNote').value = '';
+    D.grants = await loadGrants(); gRender();
+    status('✅ ' + (nm ? String(nm[0]).trim() : email) + ' صار يقدر يدخل ' + kind + ' لمطبخ ' + kitchen + ' من ' + fmtDay(from) + ' لحد ' + fmtDay(to) + '.' + (fails.length ? '\n⚠️ ما قدرت أعطيه صلاحية قراءة ملف الصلاحيات. شاركه معه يدوي (عرض فقط).' : '\nبيبيّن عنده لما يحدّث الصفحة.'), fails.length ? 'info' : 'ok');
+  } catch (e) { status('❌ ' + e.message, 'err'); }
+  finally { $('gAdd').disabled = false; }
+}
+async function gDelete(g) {
+  if (!confirm('إلغاء صلاحية ' + g.email + ' على ' + g.kitchen + '؟')) return;
+  try {
+    await api(F(D.grants.fileId, '/values/' + encodeURIComponent(sq(GTAB) + '!A' + g.row + ':H' + g.row) + ':clear'), { method: 'POST', body: '{}' });
+    D.grants = await loadGrants(); gRender(); status('✅ انلغت الصلاحية. بتختفي عنده لما يحدّث الصفحة.', 'ok');
+  } catch (e) { status('❌ ' + e.message, 'err'); }
 }
 
 /* ================== أسماء الطبخات بالشيت ================== */
@@ -1115,12 +1220,12 @@ function reviewersOf(kitchen) {
   out.delete(D.user.email);
   return [...out].filter(e => /@/.test(e));
 }
-async function shareWith(fileId, emails) {
+async function shareWith(fileId, emails, role) {
   const fails = [];
   for (const e of emails) {
     try {
       await api('https://www.googleapis.com/drive/v3/files/' + fileId + '/permissions?sendNotificationEmail=false&fields=id',
-        { method: 'POST', body: JSON.stringify({ role: 'writer', type: 'user', emailAddress: e }) });
+        { method: 'POST', body: JSON.stringify({ role: role || 'writer', type: 'user', emailAddress: e }) });
     } catch (x) { fails.push(e); }
   }
   return fails;
@@ -1301,8 +1406,9 @@ async function lUnapprove() {
 /* ================== تشغيل ================== */
 function setMode(m) {
   document.querySelectorAll('.mode').forEach(b => b.classList.toggle('on', b.dataset.m === m));
-  $('fill').classList.toggle('hidden', m !== 'fill'); $('jard').classList.toggle('hidden', m !== 'jard'); $('log').classList.toggle('hidden', m !== 'log'); $('cmp').classList.toggle('hidden', m !== 'cmp');
+  $('fill').classList.toggle('hidden', m !== 'fill'); $('jard').classList.toggle('hidden', m !== 'jard'); $('log').classList.toggle('hidden', m !== 'log'); $('cmp').classList.toggle('hidden', m !== 'cmp'); $('grants').classList.toggle('hidden', m !== 'grants');
   if (m === 'log') logList();
+  if (m === 'grants') gOpen();
   status('', '');
 }
 async function start(interactive) {
@@ -1319,13 +1425,18 @@ async function start(interactive) {
     $('sheetName').className = 'sheetName' + (isMain ? '' : ' warn');
     if (!D.kitchens.length) return status('ما في مطابخ مربوطة فيك بتبويب الفريق. كلّم المدير.', 'err');
     if (!D.dishes.length) status('شيت الوصفات فاضي.', 'info'); else status('', '');
-    ['kitchen', 'jKitchen', 'cKitchen'].forEach(id => { const s = $(id); s.replaceChildren(); D.kitchens.forEach(x => opt(s, x.name, x.name + (x.status && x.status !== 'فعال' ? ' (' + x.status + ')' : ''))); });
-    $('kitchen').classList.toggle('hidden', D.kitchens.length === 1); $('kName').classList.toggle('hidden', D.kitchens.length !== 1);
-    if (D.kitchens.length === 1) $('kName').textContent = '🍲 ' + D.kitchens[0].name;
+    const tLab = x => x.temp ? ' ⏳ مؤقت لحد ' + fmtDay(x.temp.to) : '';
+    [['kitchen', 'fill'], ['jKitchen', 'jard'], ['cKitchen', 'cmp']].forEach(([id, what]) => { const s = $(id); s.replaceChildren(); D.kitchens.filter(x => canDo(x, what)).forEach(x => opt(s, x.name, x.name + (x.status && x.status !== 'فعال' ? ' (' + x.status + ')' : '') + tLab(x))); });
+    $('gMode').classList.toggle('hidden', !isAdmin());
+    const fillKs = D.kitchens.filter(x => canDo(x, 'fill'));
+    $('kitchen').classList.toggle('hidden', fillKs.length === 1); $('kName').classList.toggle('hidden', fillKs.length !== 1);
+    if (fillKs.length === 1) $('kName').textContent = '🍲 ' + fillKs[0].name;
+    document.querySelector('[data-m=fill]').classList.toggle('hidden', !fillKs.length);
+    if (!fillKs.length) setMode('jard');
     const last = LS.get('kitchen', ''); if (D.kitchens.some(x => x.name === last)) { $('kitchen').value = last; $('jKitchen').value = last; $('cKitchen').value = last; }
     { const y = new Date(); y.setDate(y.getDate() - 1); $('cDate').value = dayStr(y); $('cDate').max = todayStr(); }
     $('jDate').value = todayStr(); $('jDate').max = todayStr();
-    await refreshDates();
+    if (fillKs.length) await refreshDates();
   } catch (e) {
     $('login').classList.remove('hidden'); $('app').classList.add('hidden');
     status('❌ ' + e.message, 'err');
@@ -1362,6 +1473,7 @@ window.addEventListener('load', () => {
   document.querySelectorAll('.seg button').forEach(b => b.onclick = () => { $('cooked').value = b.dataset.v; cookedUI(); });
   $('save').onclick = save;
   $('cRead').onclick = cmpRead; $('cRun').onclick = cmpRun;
+  $('gAdd').onclick = gAdd;
   ['cKitchen', 'cDate'].forEach(id => $(id).onchange = () => { C = null; $('cCard').classList.add('hidden'); $('cDishBox').classList.add('hidden'); $('cInfo').textContent = ''; });
   $('cTol').oninput = () => { if (C && C.report) cmpRun(); };
   $('cCopy').onclick = async () => { if (!C || !C.report) return; const t = cmpText();
