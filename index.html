@@ -313,6 +313,8 @@
 /* ================== الإعدادات ================== */
 const CFG = {
   // من Google Cloud: OAuth Client ID (نوع Web application)
+  // إيميلات بتقدر تفتح الصفحة وتعطي صلاحيات مؤقتة حتى لو مش بتبويب الفريق
+  OWNERS: ['ayman.o.arada@gmail.com'],
   CLIENT_ID: '926136469174-7c8k8g80kia0lkekr69gm98e9g3jfe3h.apps.googleusercontent.com',
   // شيت المخزون الأصلي CKs Stock
   SHEET_ID: '1m-uacaBqdSeX2SgUwoFlsl7FuLlQfzBDRDoVSvSfBFc',
@@ -447,10 +449,11 @@ async function loadAll() {
   const email = norm(ui.email); LS.set('email', ui.email || '');
   const [meta, team] = await Promise.all([getMeta(), getValues([sq(CFG.TEAM) + '!A2:Q400'], 'FORMATTED_VALUE')]);
   const rows = team[0];
-  const me = rows.find(r => norm(r[2]) === email);
-  if (!me) throw new Error('إيميلك (' + ui.email + ') مش مسجّل بتبويب الفريق. كلّم المدير.');
-  if (norm(me[5]) === 'لا') throw new Error('حسابك موقوف بتبويب الفريق.');
-  const user = { name: String(me[0] || '').trim(), role: String(me[1] || '').trim(), email: ui.email };
+  const me = rows.find(r => norm(r[2]) === email), owner = CFG.OWNERS.some(e => norm(e) === email);
+  if (!me && !owner) throw new Error('إيميلك (' + ui.email + ') مش مسجّل بتبويب الفريق. كلّم المدير.');
+  if (me && !owner && norm(me[5]) === 'لا') throw new Error('حسابك موقوف بتبويب الفريق.');
+  const user = me ? { name: String(me[0] || '').trim(), role: String(me[1] || '').trim(), email: ui.email, owner }
+                  : { name: String(ui.name || ui.email.split('@')[0]).trim(), role: 'صاحب الصلاحيات', email: ui.email, owner };
   const nm = norm(user.name), kitchens = [];
   rows.forEach(r => {
     const name = String(r[11] || '').trim(); if (!name) return;
@@ -825,7 +828,7 @@ async function ensureGrantsFile() {
   const ss = await api(SAPI, { method: 'POST', body: JSON.stringify({ properties: { title: 'صلاحيات مؤقتة — لوحة المطابخ', locale: 'en_US' }, sheets: [{ properties: { title: GTAB, rightToLeft: true, gridProperties: { frozenRowCount: 1 } } }] }) });
   await api(F(ss.spreadsheetId, '/values/' + encodeURIComponent(sq(GTAB) + '!A1:H1') + '?valueInputOption=RAW'), { method: 'PUT', body: JSON.stringify({ values: [['الإيميل', 'المطبخ', 'الصلاحية', 'من', 'لحد', 'ملاحظة', 'أضافه', 'وقت الإضافة']] }) });
   await api(DRV + '/' + ss.spreadsheetId + '?fields=id', { method: 'PATCH', body: JSON.stringify({ properties: { ckGrants: '1' } }) });
-  await shareWith(ss.spreadsheetId, D.admins.filter(e => norm(e) !== norm(D.user.email)), 'writer');
+  await shareWith(ss.spreadsheetId, [...new Set(D.admins.concat(CFG.OWNERS).map(e => e.toLowerCase()))].filter(e => e !== norm(D.user.email)), 'writer');
   D.grants = { fileId: ss.spreadsheetId, rows: [] };
   return ss.spreadsheetId;
 }
@@ -1288,6 +1291,7 @@ async function jardSave() {
 let LJ = null; // الجرد المفتوح
 const kitchenOf = name => D.kitchens.find(k => norm(k.name) === norm(name));
 const isAdmin = () => D.user.role === 'مدير';
+const canGrant = () => isAdmin() || !!D.user.owner;
 // المنسق = اللي اسمه بعمود المنسق تبع المطبخ (العمود O) بتبويب الفريق، مهما كان دوره مكتوب
 const isCoordOf = kitchen => { if (isAdmin()) return true; const k = kitchenOf(kitchen); return !!k && !!k.coord && norm(k.coord) === norm(D.user.name); };
 // مين بيشوف الجرد بالسجل: صاحبه، ومنسق المطبخ، والمدير
@@ -1423,11 +1427,16 @@ async function start(interactive) {
     const isMain = CFG.SHEET_ID === MAIN_SHEET_ID;
     $('sheetName').textContent = 'الشيت: ' + ((D.meta.properties && D.meta.properties.title) || CFG.SHEET_ID) + (isMain ? '' : ' ⚠️ (مش الشيت الأصلي)');
     $('sheetName').className = 'sheetName' + (isMain ? '' : ' warn');
+    $('gMode').classList.toggle('hidden', !canGrant());
+    if (!D.kitchens.length && canGrant()) {
+      // صاحب الصلاحيات بدون مطابخ: بيشوف تبويب الصلاحيات بس
+      document.querySelectorAll('.mode').forEach(b => b.classList.toggle('hidden', b.dataset.m !== 'grants'));
+      setMode('grants'); return;
+    }
     if (!D.kitchens.length) return status('ما في مطابخ مربوطة فيك بتبويب الفريق. كلّم المدير.', 'err');
     if (!D.dishes.length) status('شيت الوصفات فاضي.', 'info'); else status('', '');
     const tLab = x => x.temp ? ' ⏳ مؤقت لحد ' + fmtDay(x.temp.to) : '';
     [['kitchen', 'fill'], ['jKitchen', 'jard'], ['cKitchen', 'cmp']].forEach(([id, what]) => { const s = $(id); s.replaceChildren(); D.kitchens.filter(x => canDo(x, what)).forEach(x => opt(s, x.name, x.name + (x.status && x.status !== 'فعال' ? ' (' + x.status + ')' : '') + tLab(x))); });
-    $('gMode').classList.toggle('hidden', !isAdmin());
     const fillKs = D.kitchens.filter(x => canDo(x, 'fill'));
     $('kitchen').classList.toggle('hidden', fillKs.length === 1); $('kName').classList.toggle('hidden', fillKs.length !== 1);
     if (fillKs.length === 1) $('kName').textContent = '🍲 ' + fillKs[0].name;
