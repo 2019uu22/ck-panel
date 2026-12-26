@@ -667,7 +667,7 @@ function stockCheck(r, d) {
   const v = String(r.qty == null ? '' : r.qty).trim() === '' ? null : num(r.qty);
   if (v == null) return { text: 'متبقي ' + fmtN(it.remain), neg: false };
   const after = it.remain + old - v;
-  return { text: 'متبقي ' + fmtN(it.remain) + (Math.abs(after - it.remain) > 1e-9 ? ' ← ' + fmtN(after) : '') + (after < -1e-9 ? ' ⛔ رح يصير بالسالب' : ''), neg: after < -1e-9, avail: it.remain + old };
+  return { text: 'متبقي ' + fmtN(it.remain) + (Math.abs(after - it.remain) > 1e-9 ? ' ← ' + fmtN(after) : '') + (after < -1e-9 ? ' ⚠️ رح يصير بالسالب' : ''), neg: after < -1e-9, avail: it.remain + old };
 }
 const shortName = n => { const p = String(n).split(/\s*\|\|?\s*/).map(x => x.trim()).filter(Boolean); return p.find(x => /[\u0600-\u06FF]/.test(x)) || p[0] || String(n); };
 function render() {
@@ -690,7 +690,8 @@ function render() {
     inp.value = r.qty; if (r.hint !== '' && r.hint != null) inp.placeholder = r.hint;
     inp.oninput = () => { r.qty = inp.value; r.touched = true; showRem(); saveLabel(); };
     // أول ما يكبس على خانة فاضية: بتنحط كمية الوصفة ومحددة، يا بيقبلها يا بيكتب فوقها
-    inp.onfocus = () => { if (String(inp.value).trim() === '' && inp.placeholder) { inp.value = inp.placeholder; inp.oninput(); } setTimeout(() => { try { inp.select(); } catch (e) {} }, 0); };
+    // كمية الوصفة بتضل باهتة بس: ما بتنكتب إلا إذا المدخل كتبها بإيده (أو كبس "عبّي حسب الوصفة")
+    inp.onfocus = () => { setTimeout(() => { try { inp.select(); } catch (e) {} }, 0); };
     inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); const nx = inputs[inputs.indexOf(inp) + 1]; if (nx) nx.focus(); else inp.blur(); } };
     inputs.push(inp); showRem();
     const b = el('button', { class: 'rm', title: 'شيل', type: 'button' }, '×');
@@ -735,7 +736,10 @@ async function save() {
   });
   if (bad.length) return status('في كميات مش أرقام: ' + bad.join('، '), 'err');
   const negs = rows.filter(r => { const c = stockCheck(r); return c && c.neg; });
-  if (negs.length) return status('⛔ ما تعبّى إشي. هالأصناف رح تصير بالسالب:\n' + negs.map(r => '• ' + r.item.split('||').pop().trim() + ': كتبت ' + r.qty + '، والمتاح ' + fmtN(stockCheck(r).avail)).join('\n'), 'err');
+  // السالب مسموح بعد تنبيه وتأكيد
+  const negTxt = L => L.map(r => '• ' + shortName(r.item) + ': كتبت ' + r.qty + '، والمتاح ' + fmtN(stockCheck(r).avail)).join('\n');
+  if (negs.length && !confirm('⚠️ تنبيه: هالأصناف رح تصير بالسالب بالمخزون:\n' + negTxt(negs) + '\n\nمتأكد بدك تعبّي؟')) return status('ما تعبّى إشي. راجع الكميات اللي رح تصير بالسالب.', 'info');
+  const okNeg = new Set(negs.map(r => norm(r.item)));
   const head = {};
   const pots = potsTotal() ? Math.round(potsTotal() * 1000) / 1000 : '';
   if (pots !== '' && String(pots) !== String(day.pots)) head[CFG.ROW_POTS] = pots;
@@ -763,13 +767,15 @@ async function save() {
       if (!b || norm(a.name) !== norm(b.name)) throw new Error('ترتيب الأصناف تغيّر بالشيت. ما كتبت إشي، جرّب كمان مرة.');
     }
     const negNow = rows.filter(r => { const c = stockCheck(r, fresh); return c && c.neg; });
-    if (negNow.length) { day = fresh; render(); throw new Error('المتبقي تغيّر بالشيت، وهالأصناف رح تصير بالسالب: ' + negNow.map(r => r.item.split('||').pop().trim()).join('، ') + '. ما كتبت إشي.'); }
+    const negNew = negNow.filter(r => !okNeg.has(norm(r.item)));
+    if (negNew.length && !confirm('⚠️ المتبقي تغيّر بالشيت هلأ، وهالأصناف كمان رح تصير بالسالب:\n' + negNew.map(r => '• ' + shortName(r.item)).join('\n') + '\n\nتكمّل التعبئة؟')) { day = fresh; render(); status('ما تعبّى إشي.', 'info'); return; }
     const T = sq(day.tab) + '!', C = day.col;
     const data = Object.entries(Object.assign({}, head, cells)).map(([r, v]) => ({ range: T + C + r, values: [[v]] }));
     if (data.length) await api(SAPI + CFG.SHEET_ID + '/values:batchUpdate', { method: 'POST', body: JSON.stringify({ valueInputOption: 'USER_ENTERED', data }) });
     if (clears.length) await api(SAPI + CFG.SHEET_ID + '/values:batchClear', { method: 'POST', body: JSON.stringify({ ranges: clears.map(r => T + C + r) }) });
     status('✅ تم بعمود ' + day.col + ' (' + fmtDay(dt) + '): ' + nW + ' كمية انكتبت' + (itemClears.length ? '، و' + itemClears.length + ' انمسحت' : '') + '.' +
-      (missing.length ? '\n⚠️ مش موجودين بصفحة المطبخ: ' + missing.join('، ') : ''), missing.length ? 'info' : 'ok');
+      (negNow.length ? '\n⚠️ صاروا بالسالب: ' + negNow.map(r => shortName(r.item)).join('، ') : '') +
+      (missing.length ? '\n⚠️ مش موجودين بصفحة المطبخ: ' + missing.join('، ') : ''), missing.length || negNow.length ? 'info' : 'ok');
     day = await loadDay(k, dt); render();
   } catch (e) {
     if (e.code === 'locked') { status('⛔ لا يمكن التعديل على يوم ' + fmtDay(dt) + '. العمود مقفل، أو ما إلك صلاحية تعدّل عليه.\nإذا لازم تعديل، كلّم المنسق أو المدير.', 'err'); refreshDates(); }
