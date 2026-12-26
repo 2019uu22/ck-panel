@@ -234,6 +234,8 @@
           <div class="hint" id="lSum"></div>
           <label>ملاحظات المراقب (عامة)</label><textarea id="lMNote"></textarea>
           <label>ملاحظات المشرف (عامة)</label><textarea id="lSNote"></textarea>
+          <button class="btn sec" id="lRefresh">🔄 تحديث الرصيد الدفتري</button>
+          <div class="hint" id="lRefreshHint">إذا دخلت مستهلكات أو توريد أو تالف بعد ما عملت الجرد، هالزر بيعيد حساب الدفتري لنفس التاريخ ونفس الوقت (قبل أو بعد الطبخ). الكميات الفعلية والملاحظات بتضل زي ما هي.</div>
           <button class="btn go" id="lSave">حفظ التعديلات</button>
           <button class="btn sec" id="lApprove">✔ اعتماد الجرد</button>
           <button class="btn warn hidden" id="lUnapprove">إلغاء الاعتماد</button>
@@ -1370,6 +1372,7 @@ function renderOne() {
   $('lMNote').value = o.mNote; $('lMNote').disabled = !canM;
   $('lSNote').value = o.sNote; $('lSNote').disabled = !canS;
   $('lSave').classList.toggle('hidden', !(canM || canS));
+  $('lRefresh').classList.toggle('hidden', !canM); $('lRefreshHint').classList.toggle('hidden', !canM);
   $('lApprove').classList.toggle('hidden', !(draft && isCoordOf(o.kitchen)));
   $('lUnapprove').classList.toggle('hidden', !(!draft && isCoordOf(o.kitchen)));
   $('lRole').textContent = !draft ? 'الجرد معتمد ومقفول للتعديل.' : canS ? 'إنت المنسق: بتقدر تعدّل وتكتب ملاحظات المشرف وتعتمد.' : canM ? 'بتقدر تعدّل الكميات وملاحظاتك لحد ما المنسق يعتمد.' : 'للعرض بس.';
@@ -1387,6 +1390,29 @@ async function lSave() {
   try { await saveOne(); status('✅ انحفظت التعديلات.', 'ok'); renderOne(); }
   catch (e) { status(e.code === 'locked' ? '⛔ الجرد مقفول، ما بينفع يتعدّل.' : '❌ ' + e.message, 'err'); }
   finally { $('lSave').disabled = false; }
+}
+// إعادة حساب الرصيد الدفتري لجرد محفوظ (نفس المطبخ والتاريخ والوقت)
+async function lRefresh() {
+  const o = LJ; if (!o) return;
+  $('lRefresh').disabled = true; status('جاري إعادة حساب الرصيد من الشيت…', 'info');
+  try {
+    const fresh = await fileStatus(o.fileId);
+    if (fresh.status === 'معتمد') throw new Error('الجرد صار معتمد، ما بينفع يتحدّث.');
+    const R = await jardCompute(o.kitchen, o.date, o.when);
+    const nb = {}; R.items.forEach(it => { nb[norm(it.name)] = it; });
+    const changes = [], added = [];
+    o.items.forEach(it => { const n = nb[norm(it.name)]; if (n && Math.abs(n.book - it.book) > 0.0005) changes.push({ it, from: it.book, to: n.book }); });
+    R.items.forEach(n => { if (n.book && !o.items.some(it => norm(it.name) === norm(n.name))) added.push(n); });
+    if (!changes.length && !added.length) { status('✅ الرصيد الدفتري زي ما هو، ما في تغيير.' + (R.bad.length ? '\n⚠️ ' + R.bad.length + ' سطر بالتوريد/التالف تاريخه مش مفهوم، فما انحسب.' : ''), 'ok'); return; }
+    const lines = changes.map(c => '• ' + shortName(c.it.name) + ': ' + fmtN(c.from) + ' ← ' + fmtN(c.to)).concat(added.map(n => '• ' + shortName(n.name) + ': جديد ' + fmtN(n.book)));
+    if (!confirm('الرصيد الدفتري تغيّر لـ ' + (changes.length + added.length) + ' صنف:\n' + lines.slice(0, 25).join('\n') + (lines.length > 25 ? '\n…' : '') + '\n\nالكميات الفعلية والملاحظات بتضل زي ما هي. أحدّث وأحفظ؟')) { status('ما تغيّر إشي.', 'info'); return; }
+    changes.forEach(c => { c.it.book = c.to; });
+    added.forEach(n => o.items.push({ name: n.name, unit: n.unit, book: n.book, actual: '', mNote: '', sNote: '' }));
+    await saveOne();
+    renderOne();
+    status('✅ تحدّث الرصيد الدفتري لـ ' + (changes.length + added.length) + ' صنف وانحفظ. شوف الفروقات من جديد.' + (R.bad.length ? '\n⚠️ ' + R.bad.length + ' سطر بالتوريد/التالف تاريخه مش مفهوم، فما انحسب.' : ''), 'ok');
+  } catch (e) { status('❌ ' + e.message, 'err'); }
+  finally { $('lRefresh').disabled = false; }
 }
 async function lApprove() {
   if (!confirm('بعد الاعتماد الجرد بينقفل وما بيتعدّل من الصفحة. تعتمد؟')) return;
@@ -1488,7 +1514,7 @@ window.addEventListener('load', () => {
   document.querySelectorAll('.seg button').forEach(b => b.onclick = () => { $('cooked').value = b.dataset.v; cookedUI(); });
   $('save').onclick = save;
   $('cRead').onclick = cmpRead; $('cRun').onclick = cmpRun;
-  $('gAdd').onclick = gAdd;
+  $('gAdd').onclick = gAdd; $('lRefresh').onclick = lRefresh;
   ['cKitchen', 'cDate'].forEach(id => $(id).onchange = () => { C = null; $('cCard').classList.add('hidden'); $('cDishBox').classList.add('hidden'); $('cInfo').textContent = ''; });
   $('cTol').oninput = () => { if (C && C.report) cmpRun(); };
   $('cCopy').onclick = async () => { if (!C || !C.report) return; const t = cmpText();
