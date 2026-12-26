@@ -1103,14 +1103,21 @@ async function jardCalc() {
   if (date > todayStr()) return status('التاريخ لازم يكون اليوم أو قبل.', 'err');
   $('jCalc').disabled = true; status('جاري حساب الرصيد…', 'info');
   try {
+    const prev = J && J.kitchen === kitchen && J.date === date && J.when === when ? J : null;
     J = await jardCompute(kitchen, date, when);
+    // تحديث لنفس المطبخ واليوم والوقت: الفعلي والملاحظات بيضلوا
+    let changed = 0;
+    if (prev) { const old = {}; prev.items.forEach(it => { old[norm(it.name)] = it; });
+      J.items.forEach(it => { const o = old[norm(it.name)]; if (!o) return; it.actual = o.actual; it.mNote = o.mNote; if (Math.abs(o.book - it.book) > 0.0005) changed++; }); }
+    $('jCalc').textContent = '🔄 تحديث الرصيد';
     $('jInfo').textContent = (when === 'before' ? 'الرصيد بنهاية يوم ' + fmtDay(J.cut) + ' (قبل طبخ ' + fmtDay(date) + ')' : 'الرصيد بنهاية يوم ' + fmtDay(date) + ' (بعد الطبخ)');
     $('jCard').classList.remove('hidden'); $('jLink').textContent = '';
     let msg = '';
     if (J.bad.length) msg += '⚠️ في ' + J.bad.length + ' حركة توريد/تالف ما قدرت أعرف تاريخها أو كميتها، فما انحسبت:\n' + J.bad.slice(0, 5).join('\n') + (J.bad.length > 5 ? '\n…' : '');
     if (J.notes.length) msg += (msg ? '\n' : '') + 'ℹ️ تواريخ بالمستقبل اعتبرتها مقلوبة:\n' + J.notes.slice(0, 5).join('\n') + (J.notes.length > 5 ? '\n…' : '');
     if (J.items.some(x => x.noBook)) msg += (msg ? '\n' : '') + '⚠️ في أصناف عمود "الكمية المتبقية" فاضي إلها، فرصيدها انحسب صفر.';
-    status(msg, msg ? 'info' : '');
+    if (prev) msg = (changed ? '✅ تحدّث الرصيد الدفتري لـ ' + changed + ' صنف، والكميات الفعلية ضلت زي ما هي.' : '✅ الرصيد الدفتري زي ما هو.') + (msg ? '\n' + msg : '');
+    status(msg, prev ? 'ok' : msg ? 'info' : '');
     jardRender();
   } catch (e) { status('❌ ' + e.message, 'err'); }
   finally { $('jCalc').disabled = false; }
@@ -1520,7 +1527,7 @@ window.addEventListener('load', () => {
   $('cCopy').onclick = async () => { if (!C || !C.report) return; const t = cmpText();
     try { await navigator.clipboard.writeText(t); status('✅ انسخ التقرير. الصقه بواتساب.', 'ok'); }
     catch (e) { const ta = el('textarea'); ta.value = t; document.body.append(ta); ta.select(); try { document.execCommand('copy'); status('✅ انسخ التقرير.', 'ok'); } catch (x) { status('ما قدرت أنسخ.', 'err'); } ta.remove(); } };
-  const resetJ = () => { J = null; $('jCard').classList.add('hidden'); $('jInfo').textContent = ''; };
+  const resetJ = () => { J = null; $('jCard').classList.add('hidden'); $('jInfo').textContent = ''; $('jCalc').textContent = 'احسب الرصيد'; };
   $('jKitchen').onchange = $('jDate').onchange = $('jWhen').onchange = resetJ;
   $('jCalc').onclick = jardCalc; $('jZero').onchange = jardRender; $('jSave').onclick = jardSave;
   $('lReload').onclick = logList; $('lKitchen').onchange = logList; $('lStatus').onchange = logList;
