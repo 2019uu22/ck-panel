@@ -152,7 +152,8 @@
   .jl .dt{flex:0 0 auto;text-align:center;background:#f2f6fa;border-radius:10px;padding:6px 10px;color:var(--pri)}
   .jl .dt b{display:block;font-size:19px;line-height:1} .jl .dt small{font-size:11px;color:var(--mut);margin:0}
   .jl .inf{flex:1;min-width:0}
-  .badge.d{background:#fff4d6;color:#9a6700} .badge.a{background:var(--okb);color:var(--ok)}
+  .badge.d{background:#fff4d6;color:#9a6700} .badge.a{background:var(--okb);color:var(--ok)} .badge.r{background:var(--upb);color:var(--up)}
+  .jl.r{border-right-color:#d93a2b}
   .fchips{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
 </style>
 </head>
@@ -218,7 +219,7 @@
         <div class="card">
           <div class="r2">
             <div><label>المطبخ</label><select id="lKitchen"></select></div>
-            <div><label>الحالة</label><select id="lStatus"><option value="">الكل</option><option value="مسودة">مسودة</option><option value="معتمد">معتمد</option></select></div>
+            <div><label>الحالة</label><select id="lStatus"><option value="">الكل</option><option value="مسودة">مسودة</option><option value="معتمد">معتمد</option><option value="مرفوض">مرفوض</option></select></div>
           </div>
           <button class="btn sec" id="lReload">تحديث</button>
         </div>
@@ -243,6 +244,7 @@
           <div class="hint" id="lRefreshHint">إذا دخلت مستهلكات أو توريد أو تالف بعد ما عملت الجرد، هالزر بيعيد حساب الدفتري لنفس التاريخ ونفس الوقت (قبل أو بعد الطبخ). الكميات الفعلية والملاحظات بتضل زي ما هي.</div>
           <button class="btn go" id="lSave">حفظ التعديلات</button>
           <button class="btn sec" id="lApprove">✔ اعتماد الجرد</button>
+          <button class="btn warn hidden" id="lReject">✖ رفض الجرد (يرجع للمراقب)</button>
           <button class="btn warn hidden" id="lUnapprove">إلغاء الاعتماد</button>
           <div class="hint" id="lRole"></div>
         </div>
@@ -1204,7 +1206,11 @@ const DRV = 'https://www.googleapis.com/drive/v3/files';
 /* ---- كل منسق إله شيت جرد واحد، وكل جرد صفحة فيه ---- */
 const ITAB = 'الفهرس';
 // شكل الفهرس: الصفحة (رابط) | المطبخ | التاريخ | الوقت | المراقب | الحالة | مجرود | زيادة | نقص | آخر تعديل | اعتمده | وقت الاعتماد | الإيميل | sheetId
-const IHDR = ['📄 الجرد (اكبس لتفتح)', 'المطبخ', 'التاريخ', 'الوقت', 'المراقب', 'الحالة', 'مجرود', 'زيادة', 'نقص', 'آخر تعديل', 'اعتمده', 'وقت الاعتماد', 'الإيميل', 'sheetId'];
+const IHDR = ['📄 الجرد (اكبس لتفتح)', 'المطبخ', 'التاريخ', 'الوقت', 'المراقب', 'الحالة', 'مجرود', 'زيادة', 'نقص', 'آخر تعديل', 'اعتمده', 'وقت الاعتماد', 'الإيميل', 'sheetId·3'];
+const stNorm = t => /معتمد/.test(String(t || '')) ? 'معتمد' : /مرفوض|رفض/.test(String(t || '')) ? 'مرفوض' : 'مسودة';
+const ST_LABEL = { 'معتمد': '✔ معتمد', 'مسودة': '✎ مسودة', 'مرفوض': '✖ مرفوض' };
+// وقت مكتوب كرقم (جوجل حوّله لتاريخ) ← نص dd/mm/yyyy hh:mm
+const serToText = v => { if (typeof v !== 'number') return String(v || '').replace(/^'/, ''); const d = new Date(Date.UTC(1899, 11, 30) + v * 864e5); const p = n => ('0' + n).slice(-2); return p(d.getUTCDate()) + '/' + p(d.getUTCMonth() + 1) + '/' + d.getUTCFullYear() + (v % 1 ? ' ' + p(d.getUTCHours()) + ':' + p(d.getUTCMinutes()) : ''); };
 const serToIso = v => { if (typeof v !== 'number') return String(v || ''); const d = new Date(Date.UTC(1899, 11, 30) + Math.round(v) * 864e5); return d.toISOString().slice(0, 10); };
 const updKey = t => { const m = String(t || '').match(/(\d{1,2})\/(\d{1,2})\/(\d{4})\s*(\d{1,2})?:?(\d{2})?/); return m ? m[3] + ('0' + m[2]).slice(-2) + ('0' + m[1]).slice(-2) + ('0' + (m[4] || 0)).slice(-2) + (m[5] || '00') : ''; };
 // منسق المطبخ: { name, email } من عمود O بصف المطبخ واسمه بتبويب الفريق
@@ -1254,7 +1260,7 @@ async function coordStartup() {
   try {
     D.books = await findBooks(); const id = D.books[norm(D.user.email)] || await createBook(); await syncBook(id);
     // الفهرس بالشكل القديم: بيتنسّق ويترتب أول ما يفتح المنسق
-    const idx = await readIndex(id); if (idx.layoutOld) await writeIndex(id, idx, true);
+    const idx = await readIndex(id); if (idx.layoutOld || missingCounts(idx).length) await writeIndex(id, idx, idx.layoutOld);
   } catch (e) { console.warn('book', e); }
 }
 async function readIndex(id) {
@@ -1264,31 +1270,52 @@ async function readIndex(id) {
   v.forEach((r, i) => { if (i && r) r[0] = lab(r[0]); });
   const rows = v.slice(1).map((r, i) => old
     ? { irow: i + 2, tab: String(r[0] || ''), kitchen: String(r[1] || ''), date: serToIso(r[2]), when: r[3] === 'b' ? 'قبل الطبخ' : 'بعد الطبخ', monitor: String(r[4] || ''), email: String(r[5] || ''),
-        status: String(r[6] || '') === 'معتمد' ? 'معتمد' : 'مسودة', updated: String(r[7] || ''), approvedBy: String(r[8] || ''), approvedAt: String(r[9] || ''), sheetId: r[10] === '' || r[10] == null ? null : Number(r[10]), counted: '', plus: '', minus: '' }
+        status: stNorm(r[6]), updated: serToText(r[7]), approvedBy: String(r[8] || ''), approvedAt: serToText(r[9]), sheetId: r[10] === '' || r[10] == null ? null : Number(r[10]), counted: '', plus: '', minus: '' }
     : { irow: i + 2, tab: String(r[0] || ''), kitchen: String(r[1] || ''), date: serToIso(r[2]), when: /قبل|^b$/.test(String(r[3] || '')) ? 'قبل الطبخ' : 'بعد الطبخ', monitor: String(r[4] || ''),
-        status: /معتمد/.test(String(r[5] || '')) ? 'معتمد' : 'مسودة', counted: r[6] ?? '', plus: r[7] ?? '', minus: r[8] ?? '', updated: String(r[9] || ''), approvedBy: String(r[10] || ''), approvedAt: String(r[11] || ''),
+        status: stNorm(r[5]), counted: r[6] ?? '', plus: r[7] ?? '', minus: r[8] ?? '', updated: serToText(r[9]), approvedBy: String(r[10] || ''), approvedAt: serToText(r[11]),
         email: String(r[12] || ''), sheetId: r[13] === '' || r[13] == null ? null : Number(r[13]) })
     .filter(x => x.tab && x.sheetId != null).map(x => Object.assign(x, { book: id, fileId: id + '#' + x.sheetId }));
-  rows.layoutOld = old || !v.length;
+  rows.layoutOld = old || !v.length || String((v[0] || [])[13] || '') !== IHDR[13];
   return rows;
 }
 // بيكتب الفهرس كله من جديد مرتب من الأحدث للأقدم، والصفحة رابط بيوديك على ورقة الجرد
+// الأعداد (مجرود/زيادة/نقص) للصفوف الناقصة: من أوراق الجرد نفسها، بطلب قراءة واحد لكل 40 ورقة
+const missingCounts = rows => rows.filter(x => x.counted === '' || x.counted == null);
+async function fillCounts(id, rows) {
+  const miss = missingCounts(rows);
+  for (let i = 0; i < miss.length; i += 40) {
+    const part = miss.slice(i, i + 40);
+    const u = F(id, '/values:batchGet?' + part.map(x => 'ranges=' + encodeURIComponent(sq(x.tab) + '!C' + (ROW_HDR + 1) + ':D2000')).join('&') + '&valueRenderOption=UNFORMATTED_VALUE');
+    let j; try { j = await api(u); } catch (e) { continue; }
+    (j.valueRanges || []).forEach((vr, k) => {
+      let counted = 0, plus = 0, minus = 0;
+      (vr.values || []).forEach(r => { const b = num(r[0]) || 0, a = r[1] === '' || r[1] == null ? null : num(r[1]); if (a == null) return; counted++; if (a - b > 0.0005) plus++; else if (a - b < -0.0005) minus++; });
+      Object.assign(part[k], { counted, plus, minus });
+    });
+  }
+  return rows;
+}
 async function writeIndex(id, rows, format) {
+  if (missingCounts(rows).length) await fillCounts(id, rows);
   rows = rows.slice().sort((a, b) => (b.date || '').localeCompare(a.date || '') || updKey(b.updated).localeCompare(updKey(a.updated)) || (a.kitchen || '').localeCompare(b.kitchen || ''));
   const esc = t => String(t).replace(/"/g, '""');
-  const vals = [IHDR].concat(rows.map(x => ['=HYPERLINK("#gid=' + x.sheetId + '","' + esc(x.tab) + '")', x.kitchen, x.date, /قبل/.test(x.when) ? 'قبل الطبخ' : 'بعد الطبخ', x.monitor,
-    x.status === 'معتمد' ? '✔ معتمد' : '✎ مسودة', x.counted ?? '', x.plus ?? '', x.minus ?? '', x.updated || '', x.approvedBy || '', x.approvedAt || '', x.email || '', x.sheetId]));
+  const url = sid => 'https://docs.google.com/spreadsheets/d/' + id + '/edit#gid=' + sid, txt = t => t ? "'" + t : '';
+  const vals = [IHDR].concat(rows.map(x => ['=HYPERLINK("' + url(x.sheetId) + '","' + esc(x.tab) + '")', x.kitchen, x.date, /قبل/.test(x.when) ? 'قبل الطبخ' : 'بعد الطبخ', x.monitor,
+    ST_LABEL[x.status] || ST_LABEL['مسودة'], x.counted ?? '', x.plus ?? '', x.minus ?? '', txt(x.updated), x.approvedBy || '', txt(x.approvedAt), x.email || '', x.sheetId]));
   await api(F(id, '/values/' + encodeURIComponent(sq(ITAB) + '!A1:N2000') + ':clear'), { method: 'POST', body: '{}' });
   await fPut(id, sq(ITAB) + '!A1', vals);
   if (format) await formatIndex(id).catch(e => console.warn('format', e));
 }
 async function formatIndex(id) {
-  const meta = await fMeta(id), sh = meta.sheets.find(x => x.properties.title === ITAB); if (!sh) return;
+  const meta = await api(F(id, '?fields=' + encodeURIComponent('sheets(properties(sheetId,title),conditionalFormats)'))), sh = meta.sheets.find(x => x.properties.title === ITAB); if (!sh) return;
+  const oldRules = (sh.conditionalFormats || []).length;
   const sid = sh.properties.sheetId, C = (r, g, b) => ({ red: r / 255, green: g / 255, blue: b / 255 });
   const rng = (c1, c2, r1 = 1) => ({ sheetId: sid, startRowIndex: r1, endRowIndex: 2000, startColumnIndex: c1, endColumnIndex: c2 });
   const widths = [250, 170, 95, 85, 120, 95, 65, 60, 60, 125, 110, 125, 190, 60];
   const rule = (ranges, formula, fmt, i) => ({ addConditionalFormatRule: { index: i, rule: { ranges: [ranges], booleanRule: { condition: { type: 'CUSTOM_FORMULA', values: [{ userEnteredValue: formula }] }, format: fmt } } } });
-  const req = [
+  const req = [].concat(Array.from({ length: oldRules }, () => ({ deleteConditionalFormatRule: { sheetId: sid, index: 0 } })), [
+    { setDataValidation: { range: rng(5, 6), rule: { condition: { type: 'ONE_OF_LIST', values: ['✔ معتمد', '✎ مسودة', '✖ مرفوض'].map(v => ({ userEnteredValue: v })) }, showCustomUi: true, strict: false } } },
+    { repeatCell: { range: rng(9, 12), cell: { userEnteredFormat: { numberFormat: { type: 'DATE_TIME', pattern: 'dd/mm/yyyy hh:mm' } } }, fields: 'userEnteredFormat.numberFormat' } },
     { updateSheetProperties: { properties: { sheetId: sid, rightToLeft: true, gridProperties: { frozenRowCount: 1 }, tabColor: C(15, 94, 140) }, fields: 'rightToLeft,gridProperties.frozenRowCount,tabColor' } },
     { repeatCell: { range: { sheetId: sid, startRowIndex: 0, endRowIndex: 1 }, cell: { userEnteredFormat: { backgroundColor: C(15, 94, 140), horizontalAlignment: 'CENTER', verticalAlignment: 'MIDDLE', wrapStrategy: 'WRAP', textFormat: { bold: true, fontSize: 11, foregroundColor: C(255, 255, 255) } } }, fields: 'userEnteredFormat' } },
     { updateDimensionProperties: { range: { sheetId: sid, dimension: 'ROWS', startIndex: 0, endIndex: 1 }, properties: { pixelSize: 40 }, fields: 'pixelSize' } },
@@ -1302,13 +1329,15 @@ async function formatIndex(id) {
     // الحالة: خلية ملوّنة واضحة
     rule(rng(5, 6), '=$F2="✔ معتمد"', { backgroundColor: C(209, 242, 220), textFormat: { bold: true, foregroundColor: C(21, 128, 61) } }, 0),
     rule(rng(5, 6), '=$F2="✎ مسودة"', { backgroundColor: C(255, 236, 179), textFormat: { bold: true, foregroundColor: C(154, 103, 0) } }, 1),
+    rule(rng(5, 6), '=$F2="✖ مرفوض"', { backgroundColor: C(253, 214, 210), textFormat: { bold: true, foregroundColor: C(192, 41, 28) } }, 2),
     // زيادة/نقص
-    rule(rng(7, 8), '=AND(ISNUMBER($H2),$H2>0)', { textFormat: { bold: true, foregroundColor: C(217, 58, 43) } }, 2),
-    rule(rng(8, 9), '=AND(ISNUMBER($I2),$I2>0)', { textFormat: { bold: true, foregroundColor: C(194, 104, 10) } }, 3),
+    rule(rng(7, 8), '=AND(ISNUMBER($H2),$H2>0)', { textFormat: { bold: true, foregroundColor: C(217, 58, 43) } }, 3),
+    rule(rng(8, 9), '=AND(ISNUMBER($I2),$I2>0)', { textFormat: { bold: true, foregroundColor: C(194, 104, 10) } }, 4),
     // الصف كله: أخضر خفيف للمعتمد، أصفر خفيف للمسودة
-    rule(rng(0, 12), '=$F2="✔ معتمد"', { backgroundColor: C(240, 250, 243) }, 4),
-    rule(rng(0, 12), '=$F2="✎ مسودة"', { backgroundColor: C(255, 251, 235) }, 5)
-  ].concat(widths.map((px, i) => ({ updateDimensionProperties: { range: { sheetId: sid, dimension: 'COLUMNS', startIndex: i, endIndex: i + 1 }, properties: { pixelSize: px }, fields: 'pixelSize' } })));
+    rule(rng(0, 12), '=$F2="✔ معتمد"', { backgroundColor: C(240, 250, 243) }, 5),
+    rule(rng(0, 12), '=$F2="✎ مسودة"', { backgroundColor: C(255, 251, 235) }, 6),
+    rule(rng(0, 12), '=$F2="✖ مرفوض"', { backgroundColor: C(254, 240, 238) }, 7)
+  ]).concat(widths.map((px, i) => ({ updateDimensionProperties: { range: { sheetId: sid, dimension: 'COLUMNS', startIndex: i, endIndex: i + 1 }, properties: { pixelSize: px }, fields: 'pixelSize' } })));
   await fBatch(id, req);
 }
 let JCACHE = null;
@@ -1338,7 +1367,7 @@ async function listLegacy() {
   const out = files.filter(f => (f.properties || {}).ckMoved !== '1').map(f => { const p = f.properties || {}; return { fileId: f.id, book: f.id, legacy: true, kitchen: p.kitchen || '', date: p.date || '', when: p.when === 'b' ? 'قبل الطبخ' : 'بعد الطبخ', email: p.email || '', monitor: p.monitor || '', sharedWithMe: f.ownedByMe === false }; });
   for (let i = 0; i < out.length; i += 8) {
     await Promise.all(out.slice(i, i + 8).map(async x => {
-      try { const v = await fGet(x.fileId, sq(JTAB) + '!B6:B7'); x.updated = String((v[0] || [])[0] || ''); Object.assign(x, parseStatus((v[1] || [])[0])); }
+      try { const v = await fGet(x.fileId, sq(JTAB) + '!B6:B7'); x.updated = serToText((v[0] || [])[0]); Object.assign(x, parseStatus((v[1] || [])[0])); }
       catch (e) { x.status = '؟'; }
     }));
   }
@@ -1346,7 +1375,7 @@ async function listLegacy() {
 }
 function parseStatus(t) {
   t = String(t || '');
-  if (!/^معتمد/.test(t)) return { status: 'مسودة', approvedBy: '', approvedAt: '' };
+  if (!/^معتمد/.test(t)) return { status: stNorm(t), approvedBy: '', approvedAt: '' };
   const p = t.split('—').map(x => x.trim());
   return { status: 'معتمد', approvedBy: p[1] || '', approvedAt: p[2] || '' };
 }
@@ -1367,8 +1396,8 @@ function jardStats(items) {
 function jardLines(o) {
   const lines = [
     ['مطابقة جرد'], ['المطبخ', o.kitchen], ['التاريخ', fmtDay(o.date)], ['وقت الجرد', whenText(o.when, o.cut)],
-    ['المراقب', o.monitor + ' — ' + o.email], ['آخر تعديل', o.updated],
-    ['الحالة', o.status === 'معتمد' ? 'معتمد — ' + o.approvedBy + ' — ' + o.approvedAt : 'مسودة'],
+    ['المراقب', o.monitor + ' — ' + o.email], ['آخر تعديل', o.updated ? "'" + o.updated : ''],
+    ['الحالة', o.status === 'معتمد' ? 'معتمد — ' + o.approvedBy + ' — ' + o.approvedAt : stNorm(o.status)],
     ['ملاحظات المراقب', o.mNote || ''], ['ملاحظات المشرف', o.sNote || ''], [],
     ['الصنف', 'الوحدة', 'الرصيد الدفتري', 'الكمية الفعلية', 'الفرق', 'الحالة', 'ملاحظات المراقب', 'ملاحظات المشرف']];
   o.items.forEach((it, i) => {
@@ -1434,11 +1463,11 @@ async function writeJard(o) {
       { autoResizeDimensions: { dimensions: { sheetId: sid, dimension: 'COLUMNS', startIndex: 0, endIndex: 8 } } }
     ]).catch(() => {});
   // رابط رجوع للفهرس بأعلى ورقة الجرد
-  await fPut(book, sq(T) + '!D1', [['=HYPERLINK("#gid=' + (o._isid != null ? o._isid : 0) + '","↩ رجوع للفهرس")']]).catch(() => {});
+  await fPut(book, sq(T) + '!D1', [['=HYPERLINK("https://docs.google.com/spreadsheets/d/' + book + '/edit#gid=' + (o._isid != null ? o._isid : 0) + '","↩ رجوع للفهرس")']]).catch(() => {});
   // سطر الفهرس (والفهرس كله بيترتب من جديد)
   const st = jardStats(o.items);
   const rec = { tab: T, kitchen: o.kitchen, date: o.date, when: o.when === 'before' || /قبل/.test(o.when) ? 'قبل الطبخ' : 'بعد الطبخ', monitor: o.monitor, email: o.email,
-    status: o.status === 'معتمد' ? 'معتمد' : 'مسودة', counted: st.counted, plus: st.plus, minus: st.minus, updated: o.updated, approvedBy: o.approvedBy || '', approvedAt: o.approvedAt || '', sheetId: sid };
+    status: stNorm(o.status), counted: st.counted, plus: st.plus, minus: st.minus, updated: o.updated, approvedBy: o.approvedBy || '', approvedAt: o.approvedAt || '', sheetId: sid };
   const idx = o._idx || await readIndex(book), others = idx.filter(x => x.sheetId !== sid);
   await writeIndex(book, others.concat([rec]), idx.layoutOld);
   if (o._idx) o._idx = others.concat([rec]);
@@ -1497,13 +1526,13 @@ async function logList() {
       .sort((a, b) => (b.date + b.updated).localeCompare(a.date + a.updated));
     status(idx.length ? '' : 'ما في جرودات محفوظة.', idx.length ? '' : 'info');
     idx.forEach(x => {
-      const ok = x.status === 'معتمد', b = el('button', { class: 'jl' + (ok ? ' a' : '') });
+      const ok = x.status === 'معتمد', rj = x.status === 'مرفوض', b = el('button', { class: 'jl' + (ok ? ' a' : rj ? ' r' : '') });
       const [yy, mm, dd] = String(x.date).split('-');
       const dt = el('div', { class: 'dt' }); dt.append(el('b', null, Number(dd) || '?'), el('small', null, (Number(mm) || '') + '/' + (yy || '')));
       const inf = el('div', { class: 'inf' });
-      const l1 = el('div'); l1.append(el('b', null, x.kitchen + ' '), el('span', { class: 'badge ' + (ok ? 'a' : 'd') }, ok ? '✔ معتمد' : '✎ مسودة')); inf.append(l1);
+      const l1 = el('div'); l1.append(el('b', null, x.kitchen + ' '), el('span', { class: 'badge ' + (ok ? 'a' : rj ? 'r' : 'd') }, ST_LABEL[x.status])); inf.append(l1);
       inf.append(el('small', null, x.when + ' · ' + x.monitor + (x.legacy ? ' · 📄 ملف قديم' : '')));
-      inf.append(el('small', null, ok ? 'اعتمده ' + x.approvedBy : 'آخر تعديل: ' + (x.updated || '—')));
+      inf.append(el('small', null, ok ? 'اعتمده ' + (x.approvedBy || '(من الشيت)') : 'آخر تعديل: ' + (x.updated || '—')));
       b.append(dt, inf, el('span', { style: 'color:#9aa5b1;font-size:20px' }, '‹'));
       b.onclick = () => openJard(x.fileId);
       box.append(b);
@@ -1545,9 +1574,10 @@ function renderOne() {
   const h = $('lHead'); h.replaceChildren();
   const top = el('div', { class: 'rhead' }), t = el('div');
   t.append(el('b', null, o.kitchen), el('small', null, fmtDay(o.date) + ' · ' + (o.when === 'before' ? 'قبل الطبخ' : 'بعد الطبخ') + ' · ' + o.monitor));
-  top.append(t, el('span', { class: 'badge ' + (draft ? 'd' : 'a'), style: 'font-size:13px;padding:4px 10px' }, draft ? '✎ مسودة' : '✔ معتمد'));
+  const rj = o.status === 'مرفوض';
+  top.append(t, el('span', { class: 'badge ' + (!draft ? 'a' : rj ? 'r' : 'd'), style: 'font-size:13px;padding:4px 10px' }, ST_LABEL[stNorm(o.status)]));
   h.append(top);
-  h.append(el('div', { class: 'hint' }, 'آخر تعديل: ' + (o.updated || '—') + (draft ? '' : ' · اعتمده ' + o.approvedBy + ' — ' + o.approvedAt)));
+  h.append(el('div', { class: 'hint' }, 'آخر تعديل: ' + (o.updated || '—') + (draft ? '' : ' · اعتمده ' + (o.approvedBy || '(من الشيت)') + (o.approvedAt ? ' — ' + o.approvedAt : ''))));
   h.append(el('a', { href: o.url, target: '_blank', style: 'font-size:13px' }, '↗ افتح صفحة الجرد بالشيت'));
   const tb = $('ltb'); tb.replaceChildren();
   const lsum = () => { const s = jardTiles($('lTiles'), o.items); $('lSum').textContent = 'مجرود ' + s.done + ' صنف: ' + s.plus + ' زيادة، ' + s.minus + ' نقص.'; };
@@ -1558,8 +1588,9 @@ function renderOne() {
   $('lSave').classList.toggle('hidden', !(canM || canS));
   $('lRefresh').classList.toggle('hidden', !canM); $('lRefreshHint').classList.toggle('hidden', !canM);
   $('lApprove').classList.toggle('hidden', !(draft && isCoordOf(o.kitchen)));
+  $('lReject').classList.toggle('hidden', !(draft && !rj && isCoordOf(o.kitchen)));
   $('lUnapprove').classList.toggle('hidden', !(!draft && isCoordOf(o.kitchen)));
-  $('lRole').textContent = !draft ? 'الجرد معتمد ومقفول للتعديل.' : canS ? 'إنت المنسق: بتقدر تعدّل وتكتب ملاحظات المشرف وتعتمد.' : canM ? 'بتقدر تعدّل الكميات وملاحظاتك لحد ما المنسق يعتمد.'
+  $('lRole').textContent = !draft ? 'الجرد معتمد ومقفول للتعديل.' : rj && !canS && canM ? '✖ المنسق رفض الجرد. صلّح الكميات (شوف ملاحظات المشرف) واحفظ، وبيرجع مسودة للمراجعة.' : canS ? 'إنت المنسق: بتقدر تعدّل وتكتب ملاحظات المشرف وتعتمد.' : canM ? 'بتقدر تعدّل الكميات وملاحظاتك لحد ما المنسق يعتمد.'
     : 'للعرض بس: إنت (' + D.user.name + ') مش صاحب الجرد ولا منسق مطبخ ' + o.kitchen + (kitchenOf(o.kitchen) ? ' — منسقه بتبويب الفريق: ' + (kitchenOf(o.kitchen).coord || 'فاضي') : ' — هالمطبخ مش من مطابخك بتبويب الفريق') + '.';
 }
 async function saveOne(extra) {
@@ -1567,7 +1598,9 @@ async function saveOne(extra) {
   if (fresh.status === 'معتمد' && !(extra && extra.status === 'مسودة')) throw new Error('الجرد صار معتمد، ما بينفع يتعدّل.');
   if (o.items.some(it => String(it.actual).trim() !== '' && num(it.actual) == null)) throw new Error('في كميات مش أرقام.');
   o.mNote = $('lMNote').value; o.sNote = $('lSNote').value;
-  Object.assign(o, { updated: nowText() }, extra || {});
+  // الحالة الحالية من الشيت (ممكن انتغيرت يدوي)، والمراقب لما يصلّح جرد مرفوض بيرجع مسودة
+  const cur = stNorm(fresh.status);
+  Object.assign(o, { updated: nowText(), status: cur === 'مرفوض' && !isCoordOf(o.kitchen) ? 'مسودة' : cur }, extra || {});
   return writeJard(o);
 }
 async function lSave() {
@@ -1629,6 +1662,12 @@ async function lMove() {
   $('lMove').disabled = false;
   await logList();
   status('✅ انتقل ' + ok + ' جرد لشيتك.' + (fail.length ? '\n⚠️ ما انتقل ' + fail.length + ':\n' + fail.slice(0, 10).join('\n') : ''), fail.length ? 'info' : 'ok');
+}
+async function lReject() {
+  if (!$('lSNote').value.trim()) { $('lSNote').focus(); return status('اكتب بملاحظات المشرف ليش رفضت الجرد، عشان المراقب يعرف شو يصلّح.', 'err'); }
+  if (!confirm('ترفض الجرد؟ المراقب بيشوفه "مرفوض" مع ملاحظاتك، وبيقدر يصلّحه.')) return;
+  try { await saveOne({ status: 'مرفوض', approvedBy: '', approvedAt: '' }); status('✅ انرفض الجرد ورجع للمراقب.', 'ok'); renderOne(); }
+  catch (e) { status('❌ ' + e.message, 'err'); }
 }
 async function lApprove() {
   if (!confirm('بعد الاعتماد الجرد بينقفل وما بيتعدّل من الصفحة. تعتمد؟')) return;
@@ -1741,7 +1780,7 @@ window.addEventListener('load', () => {
   $('jKitchen').onchange = $('jDate').onchange = $('jWhen').onchange = resetJ;
   $('jCalc').onclick = jardCalc; $('jZero').onchange = jardRender; $('jSave').onclick = jardSave;
   $('lReload').onclick = logList; $('lKitchen').onchange = logList; $('lStatus').onchange = logList;
-  $('lBack').onclick = logList; $('lSave').onclick = lSave; $('lApprove').onclick = lApprove; $('lUnapprove').onclick = lUnapprove;
+  $('lBack').onclick = logList; $('lSave').onclick = lSave; $('lApprove').onclick = lApprove; $('lReject').onclick = lReject; $('lUnapprove').onclick = lUnapprove;
 });
 </script>
 </body>
