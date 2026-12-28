@@ -159,6 +159,7 @@
 <body>
 <header><b id="title">لوحة المطابخ</b><small id="who"></small></header>
 <div id="sheetName" class="sheetName"></div>
+<div style="text-align:center;font-size:11px;color:#9aa5b1;margin-top:-4px">نسخة 26/12 — 3</div>
 <div class="wrap">
   <div id="st" class="st"></div>
 
@@ -881,6 +882,8 @@ async function gAdd() {
     await api(F(id, '/values/' + encodeURIComponent(sq(GTAB) + '!A:H') + ':append?valueInputOption=RAW&insertDataOption=INSERT_ROWS'), { method: 'POST',
       body: JSON.stringify({ values: [[email, kitchen, kind, from, to, note, D.user.name, new Date().toLocaleString('en-GB')]] }) });
     const fails = norm(email) === norm(D.user.email) ? [] : await shareWith(id, [email], 'reader');
+    // منسق المطبخ لازم يقرأ الصلاحيات عشان يشارك شيت الجرد تبعه مع صاحب الصلاحية
+    const co = coordOf(kitchen); if (co.email && norm(co.email) !== norm(D.user.email)) await shareWith(id, [co.email], 'reader').catch(() => {});
     $('gNote').value = '';
     D.grants = await loadGrants(); gRender();
     status('✅ ' + (nm ? String(nm[0]).trim() : email) + ' صار يقدر يدخل ' + kind + ' لمطبخ ' + kitchen + ' من ' + fmtDay(from) + ' لحد ' + fmtDay(to) + '.' + (fails.length ? '\n⚠️ ما قدرت أعطيه صلاحية قراءة ملف الصلاحيات. شاركه معه يدوي (عرض فقط).' : '\nبيبيّن عنده لما يحدّث الصفحة.'), fails.length ? 'info' : 'ok');
@@ -1186,30 +1189,68 @@ async function fGet(id, range) { const j = await api(F(id, '/values/' + encodeUR
 async function fPut(id, range, values) { return api(F(id, '/values/' + encodeURIComponent(range) + '?valueInputOption=USER_ENTERED'), { method: 'PUT', body: JSON.stringify({ values }) }); }
 // قائمة الجرودات من الدرايف: الملفات اللي عليها علامة ckJard وإلك صلاحية عليها
 const DRV = 'https://www.googleapis.com/drive/v3/files';
+/* ---- كل منسق إله شيت جرد واحد، وكل جرد صفحة فيه ---- */
+const ITAB = 'الفهرس', IHDR = ['الصفحة', 'المطبخ', 'التاريخ', 'الوقت', 'المراقب', 'الإيميل', 'الحالة', 'آخر تعديل', 'اعتمده', 'وقت الاعتماد', 'sheetId'];
+// منسق المطبخ: { name, email } من عمود O بصف المطبخ واسمه بتبويب الفريق
+function coordOf(kitchen) {
+  const r = D.team.find(r => norm(r[11]) === norm(kitchen)); const name = r ? String(r[14] || '').trim() : '';
+  const t = name ? D.team.find(x => norm(x[0]) === norm(name) && /@/.test(String(x[2] || ''))) : null;
+  return { name, email: t ? String(t[2]).trim() : '' };
+}
+const myCoordKitchens = () => D.team.filter(r => String(r[11] || '').trim() && norm(r[14]) === norm(D.user.name)).map(r => String(r[11]).trim());
+async function findBooks() {
+  const q = "properties has { key='ckJardBook' and value='1' } and trashed=false and mimeType='application/vnd.google-apps.spreadsheet'";
+  const j = await api(DRV + '?pageSize=100&orderBy=createdTime&fields=' + encodeURIComponent('files(id,properties,ownedByMe)') + '&q=' + encodeURIComponent(q));
+  const m = {}; (j.files || []).forEach(f => { const e = norm((f.properties || {}).coord); if (e && !m[e]) m[e] = f.id; });
+  return m;
+}
+// شيت الجرد تبع منسق المطبخ (المنسق نفسه بيعمله أول مرة)
+async function bookFor(kitchen) {
+  const c = coordOf(kitchen);
+  if (!c.email) throw new Error('مطبخ ' + kitchen + ' ما إله منسق بإيميل بتبويب الفريق (عمود O).');
+  D.books = D.books || await findBooks();
+  if (D.books[norm(c.email)]) return { id: D.books[norm(c.email)], coord: c };
+  D.books = await findBooks();
+  if (D.books[norm(c.email)]) return { id: D.books[norm(c.email)], coord: c };
+  if (norm(c.email) === norm(D.user.email)) return { id: await createBook(), coord: c };
+  throw new Error('شيت الجرد تبع المنسق ' + c.name + ' مش جاهز أو مش مشارك معك لسا. خلّي المنسق يفتح الصفحة مرة (بينعمل ويتشارك لحاله)، وبعدين جرّب.');
+}
+async function createBook() {
+  const ss = await api(SAPI, { method: 'POST', body: JSON.stringify({ properties: { title: 'جرد المطابخ — ' + D.user.name, locale: 'en_US' }, sheets: [{ properties: { title: ITAB, rightToLeft: true, gridProperties: { frozenRowCount: 1 } } }] }) });
+  await fPut(ss.spreadsheetId, sq(ITAB) + '!A1', [IHDR]);
+  await api(DRV + '/' + ss.spreadsheetId + '?fields=id', { method: 'PATCH', body: JSON.stringify({ properties: { ckJardBook: '1', coord: D.user.email.toLowerCase() } }) });
+  D.books = D.books || {}; D.books[norm(D.user.email)] = ss.spreadsheetId;
+  await syncBook(ss.spreadsheetId);
+  return ss.spreadsheetId;
+}
+// المنسق: بيتأكد إنه شيته مشارك (محرر) مع مراقبين مطابخه ومع أصحاب الصلاحيات المؤقتة الفعّالة
+async function syncBook(id) {
+  const ks = myCoordKitchens().map(norm), want = new Set();
+  D.team.forEach(r => { if (!ks.includes(norm(r[11]))) return; [r[12], r[13]].forEach(n => { const t = D.team.find(x => norm(x[0]) === norm(n) && /@/.test(String(x[2] || ''))); if (t) want.add(String(t[2]).trim().toLowerCase()); }); });
+  const today = todayStr(); ((D.grants && D.grants.rows) || []).forEach(g => { if (ks.includes(norm(g.kitchen)) && g.from <= today && g.to >= today) want.add(g.email.toLowerCase()); });
+  want.delete(D.user.email.toLowerCase());
+  const have = new Set(); try { const j = await api(DRV + '/' + id + '/permissions?fields=' + encodeURIComponent('permissions(emailAddress)')); (j.permissions || []).forEach(p => p.emailAddress && have.add(p.emailAddress.toLowerCase())); } catch (e) {}
+  const add = [...want].filter(e => !have.has(e));
+  return add.length ? shareWith(id, add, 'writer') : [];
+}
+async function coordStartup() {
+  if (!myCoordKitchens().length) return;
+  try { D.books = await findBooks(); const id = D.books[norm(D.user.email)] || await createBook(); await syncBook(id); } catch (e) { console.warn('book', e); }
+}
+async function readIndex(id) {
+  const v = await fGet(id, sq(ITAB) + '!A2:K2000');
+  return v.map((r, i) => ({ irow: i + 2, tab: String(r[0] || ''), kitchen: String(r[1] || ''), date: String(r[2] || ''), when: r[3] === 'b' ? 'قبل الطبخ' : 'بعد الطبخ',
+    monitor: String(r[4] || ''), email: String(r[5] || ''), status: String(r[6] || 'مسودة') || 'مسودة', updated: String(r[7] || ''), approvedBy: String(r[8] || ''), approvedAt: String(r[9] || ''),
+    sheetId: r[10] === '' || r[10] == null ? null : Number(r[10]), book: id })).filter(x => x.tab && x.sheetId != null).map(x => Object.assign(x, { fileId: id + '#' + x.sheetId }));
+}
 async function listJards() {
-  const q = "properties has { key='ckJard' and value='1' } and trashed=false and mimeType='application/vnd.google-apps.spreadsheet'";
-  let files = [], tok = '';
-  do {
-    const j = await api(DRV + '?pageSize=1000&fields=' + encodeURIComponent('nextPageToken,files(id,properties,modifiedTime,ownedByMe)') + '&q=' + encodeURIComponent(q) + (tok ? '&pageToken=' + tok : ''));
-    files = files.concat(j.files || []); tok = j.nextPageToken || '';
-  } while (tok);
-  const out = files.map(f => { const p = f.properties || {}; return { fileId: f.id, kitchen: p.kitchen || '', date: p.date || '', when: p.when === 'b' ? 'قبل الطبخ' : 'بعد الطبخ', email: p.email || '', monitor: p.monitor || '', modified: f.modifiedTime || '', sharedWithMe: f.ownedByMe === false }; });
-  // الحالة من جوّا كل ملف (صف 6 آخر تعديل، صف 7 الحالة)
-  for (let i = 0; i < out.length; i += 8) {
-    await Promise.all(out.slice(i, i + 8).map(async x => {
-      try { const v = await fGet(x.fileId, sq(JTAB) + '!B6:B7'); x.updated = String((v[0] || [])[0] || ''); Object.assign(x, parseStatus((v[1] || [])[0])); }
-      catch (e) { x.status = '؟'; }
-    }));
-  }
+  D.books = await findBooks();
+  const ids = [...new Set(Object.values(D.books))], out = [];
+  await Promise.all(ids.map(async id => { try { out.push(...await readIndex(id)); } catch (e) { console.warn('index', id, e); } }));
   return out;
 }
-function parseStatus(t) {
-  t = String(t || '');
-  if (!/^معتمد/.test(t)) return { status: 'مسودة', approvedBy: '', approvedAt: '' };
-  const p = t.split('—').map(x => x.trim());
-  return { status: 'معتمد', approvedBy: p[1] || '', approvedAt: p[2] || '' };
-}
-async function fileStatus(fileId) { const v = await fGet(fileId, sq(JTAB) + '!B7'); return parseStatus((v[0] || [])[0]); }
+const splitId = fid => { const [book, sid] = String(fid).split('#'); return { book, sheetId: Number(sid) }; };
+async function fileStatus(fid) { const { book, sheetId } = splitId(fid); const x = (await readIndex(book)).find(r => r.sheetId === sheetId); return x || { status: '؟' }; }
 const keyOf = (kitchen, date, when) => norm(kitchen) + '|' + date + '|' + (/قبل|before/.test(when) ? 'b' : 'a');
 function jardStats(items) {
   let counted = 0, plus = 0, minus = 0;
@@ -1249,30 +1290,39 @@ async function shareWith(fileId, emails, role) {
   return fails;
 }
 // كتابة ملف الجرد: إذا ما إله ملف بنعمله على درايف المستخدم ونشاركه
+const tabTitle = (kitchen, date, when) => (String(kitchen).replace(/[:\\/?*\[\]']/g, ' ').slice(0, 70) + ' ' + date.split('-').reverse().join('-') + ' ' + (when === 'before' || /قبل/.test(when) ? 'قبل' : 'بعد')).replace(/\s+/g, ' ').trim();
 async function writeJard(o) {
-  let created = false;
-  if (!o.fileId) {
-    const title = 'جرد - ' + o.kitchen + ' - ' + o.date + (o.when === 'before' ? ' قبل الطبخ' : ' بعد الطبخ');
-    const ss = await api(SAPI, { method: 'POST', body: JSON.stringify({ properties: { title, locale: 'en_US' }, sheets: [{ properties: { title: JTAB, rightToLeft: true, gridProperties: { frozenRowCount: ROW_HDR } } }] }) });
-    o.fileId = ss.spreadsheetId; o.url = ss.spreadsheetUrl; created = true;
-  } else {
-    await api(F(o.fileId, '/values/' + encodeURIComponent(sq(JTAB) + '!A1:H2000') + ':clear'), { method: 'POST', body: '{}' });
+  let book, sid, created = false;
+  if (o.fileId) ({ book, sheetId: sid } = splitId(o.fileId));
+  else {
+    book = (await bookFor(o.kitchen)).id;
+    const title = tabTitle(o.kitchen, o.date, o.when);
+    const meta = await fMeta(book), ex = meta.sheets.find(x => x.properties.title === title);
+    if (ex) sid = ex.properties.sheetId;
+    else {
+      const r = await fBatch(book, [{ addSheet: { properties: { title, rightToLeft: true, gridProperties: { frozenRowCount: ROW_HDR } } } }]);
+      sid = r.replies[0].addSheet.properties.sheetId; created = true;
+    }
+    o.fileId = book + '#' + sid; o.tab = title;
   }
-  await fPut(o.fileId, sq(JTAB) + '!A1', jardLines(o));
-  const meta = await fMeta(o.fileId), sh = meta.sheets.find(x => x.properties.title === JTAB) || meta.sheets[0], sid = sh.properties.sheetId;
-  o.url = meta.spreadsheetUrl;
-  if (created) {
-    await fBatch(o.fileId, [
-      { repeatCell: { range: { sheetId: sid, startRowIndex: ROW_HDR - 1, endRowIndex: ROW_HDR }, cell: { userEnteredFormat: { textFormat: { bold: true, foregroundColor: { red: 1, green: 1, blue: 1 } }, backgroundColor: { red: .12, green: .31, blue: .47 } } }, fields: 'userEnteredFormat(textFormat,backgroundColor)' } },
+  const meta = await fMeta(book), sh = meta.sheets.find(x => x.properties.sheetId === sid);
+  if (!sh) throw new Error('صفحة الجرد انحذفت من شيت الجرد.');
+  const T = sh.properties.title; o.tab = T;
+  await api(F(book, '/values/' + encodeURIComponent(sq(T) + '!A1:H2000') + ':clear'), { method: 'POST', body: '{}' });
+  await fPut(book, sq(T) + '!A1', jardLines(o));
+  o.url = 'https://docs.google.com/spreadsheets/d/' + book + '/edit#gid=' + sid;
+  if (created) await fBatch(book, [
+      { repeatCell: { range: { sheetId: sid, startRowIndex: ROW_HDR - 1, endRowIndex: ROW_HDR }, cell: { userEnteredFormat: { textFormat: { bold: true, foregroundColor: { red: 1, green: 1, blue: 1 } }, backgroundColor: { red: .06, green: .37, blue: .55 } } }, fields: 'userEnteredFormat(textFormat,backgroundColor)' } },
       { repeatCell: { range: { sheetId: sid, startRowIndex: 0, endRowIndex: 1 }, cell: { userEnteredFormat: { textFormat: { bold: true, fontSize: 14 } } }, fields: 'userEnteredFormat.textFormat' } },
       { autoResizeDimensions: { dimensions: { sheetId: sid, dimension: 'COLUMNS', startIndex: 0, endIndex: 8 } } }
     ]).catch(() => {});
-    // علامة مخفية بالدرايف عشان نلاقي الملف بعدين
-    await api(DRV + '/' + o.fileId + '?fields=id', { method: 'PATCH', body: JSON.stringify({ properties: {
-      ckJard: '1', kitchen: o.kitchen.slice(0, 100), date: o.date, when: o.when === 'before' ? 'b' : 'a', email: o.email, monitor: o.monitor.slice(0, 60) } }) });
-    o.shareFails = await shareWith(o.fileId, reviewersOf(o.kitchen));
-  }
-  return { meta, sid };
+  // سطر الفهرس
+  const row = [T, o.kitchen, o.date, o.when === 'before' || /قبل/.test(o.when) ? 'b' : 'a', o.monitor, o.email, o.status === 'معتمد' ? 'معتمد' : 'مسودة', o.updated, o.approvedBy || '', o.approvedAt || '', sid];
+  const idx = await readIndex(book), hit = idx.find(x => x.sheetId === sid);
+  if (hit) await api(F(book, '/values/' + encodeURIComponent(sq(ITAB) + '!A' + hit.irow + ':K' + hit.irow) + '?valueInputOption=RAW'), { method: 'PUT', body: JSON.stringify({ values: [row] }) });
+  else await api(F(book, '/values/' + encodeURIComponent(sq(ITAB) + '!A:K') + ':append?valueInputOption=RAW&insertDataOption=INSERT_ROWS'), { method: 'POST', body: JSON.stringify({ values: [row] }) });
+  o.shareFails = [];
+  return { meta, sid, book };
 }
 // حفظ جرد جديد من شاشة المطابقة
 async function jardSave() {
@@ -1296,8 +1346,8 @@ async function jardSave() {
       updated: nowText(), status: 'مسودة', mNote: $('jNote').value, sNote: old ? old.sNote : '',
       items: J.items.filter(it => it.book || String(it.actual).trim() !== '').map(it => ({ name: it.name, unit: it.unit, book: it.book, actual: it.actual, mNote: it.mNote || '', sNote: sNotes[norm(it.name)] || '' })) };
     await writeJard(o);
-    $('jLink').replaceChildren(el('a', { href: o.url, target: '_blank' }, 'افتح ملف الجرد'));
-    status('✅ انحفظ الجرد كمسودة على درايفك' + (o.shareFails && o.shareFails.length ? '.\n⚠️ ما قدرت أشاركه مع: ' + o.shareFails.join('، ') + ' — شاركه إنت من زر "مشاركة" بالملف.' : '، وانشارك مع المنسق.') + ' المنسق بيقدر يراجعه ويعتمده من "سجل الجرد".', o.shareFails && o.shareFails.length ? 'info' : 'ok');
+    $('jLink').replaceChildren(el('a', { href: o.url, target: '_blank' }, '↗ افتح صفحة الجرد'));
+    status('✅ انحفظ الجرد كمسودة: صفحة "' + o.tab + '" بشيت جرد المنسق ' + coordOf(J.kitchen).name + '. المنسق بيقدر يراجعه ويعتمده من "السجل".', 'ok');
   } catch (e) { status('❌ ' + e.message, 'err'); }
   finally { $('jSave').disabled = false; }
 }
@@ -1336,8 +1386,10 @@ async function logList() {
     });
   } catch (e) { status('❌ ' + e.message, 'err'); }
 }
-async function openJardData(fileId) {
-  const v = await fGet(fileId, sq(JTAB) + '!A1:H2000');
+async function openJardData(fid) {
+  const { book, sheetId } = splitId(fid), meta = await fMeta(book), sh = meta.sheets.find(x => x.properties.sheetId === sheetId);
+  if (!sh) throw new Error('صفحة الجرد مش موجودة بشيت الجرد.');
+  const v = await fGet(book, sq(sh.properties.title) + '!A1:H2000');
   const g = (r, c) => { const x = (v[r - 1] || [])[c]; return x == null ? '' : x; };
   const items = [];
   for (let r = ROW_HDR + 1; r <= v.length; r++) {
@@ -1353,10 +1405,10 @@ async function openJard(fileId) {
     if (!x) throw new Error('ملف الجرد مش موجود، أو ما إلك صلاحية عليه.');
     let data;
     try { data = await openJardData(fileId); }
-    catch (e) { throw new Error(e.code === 403 || e.code === 404 ? 'ما إلك صلاحية على ملف هالجرد. اطلب من المراقب (' + x.email + ') يشاركه معك.' : e.message); }
+    catch (e) { throw new Error(e.code === 403 || e.code === 404 ? 'ما إلك صلاحية على شيت هالجرد.' : e.message); }
     const when = /قبل/.test(x.when) ? 'before' : 'after';
     const cut = when === 'before' ? (() => { const d = new Date(x.date + 'T12:00:00'); d.setDate(d.getDate() - 1); return dayStr(d); })() : x.date;
-    LJ = Object.assign({}, x, data, { when, cut, url: 'https://docs.google.com/spreadsheets/d/' + fileId + '/edit' });
+    LJ = Object.assign({}, x, data, { when, cut, url: 'https://docs.google.com/spreadsheets/d/' + x.book + '/edit#gid=' + x.sheetId });
     $('logList').classList.add('hidden'); $('logOne').classList.remove('hidden');
     renderOne(); status('', '');
   } catch (e) { status('❌ ' + e.message, 'err'); }
@@ -1371,7 +1423,7 @@ function renderOne() {
   top.append(t, el('span', { class: 'badge ' + (draft ? 'd' : 'a'), style: 'font-size:13px;padding:4px 10px' }, draft ? '✎ مسودة' : '✔ معتمد'));
   h.append(top);
   h.append(el('div', { class: 'hint' }, 'آخر تعديل: ' + (o.updated || '—') + (draft ? '' : ' · اعتمده ' + o.approvedBy + ' — ' + o.approvedAt)));
-  h.append(el('a', { href: o.url, target: '_blank', style: 'font-size:13px' }, '↗ افتح ملف الجرد'));
+  h.append(el('a', { href: o.url, target: '_blank', style: 'font-size:13px' }, '↗ افتح صفحة الجرد بالشيت'));
   const tb = $('ltb'); tb.replaceChildren();
   const lsum = () => { const s = jardTiles($('lTiles'), o.items); $('lSum').textContent = 'مجرود ' + s.done + ' صنف: ' + s.plus + ' زيادة، ' + s.minus + ' نقص.'; };
   o.items.forEach(it => tb.append(jardItem(it, { canM, canS, sup: true, onChange: lsum })));
@@ -1382,7 +1434,8 @@ function renderOne() {
   $('lRefresh').classList.toggle('hidden', !canM); $('lRefreshHint').classList.toggle('hidden', !canM);
   $('lApprove').classList.toggle('hidden', !(draft && isCoordOf(o.kitchen)));
   $('lUnapprove').classList.toggle('hidden', !(!draft && isCoordOf(o.kitchen)));
-  $('lRole').textContent = !draft ? 'الجرد معتمد ومقفول للتعديل.' : canS ? 'إنت المنسق: بتقدر تعدّل وتكتب ملاحظات المشرف وتعتمد.' : canM ? 'بتقدر تعدّل الكميات وملاحظاتك لحد ما المنسق يعتمد.' : 'للعرض بس.';
+  $('lRole').textContent = !draft ? 'الجرد معتمد ومقفول للتعديل.' : canS ? 'إنت المنسق: بتقدر تعدّل وتكتب ملاحظات المشرف وتعتمد.' : canM ? 'بتقدر تعدّل الكميات وملاحظاتك لحد ما المنسق يعتمد.'
+    : 'للعرض بس: إنت (' + D.user.name + ') مش صاحب الجرد ولا منسق مطبخ ' + o.kitchen + (kitchenOf(o.kitchen) ? ' — منسقه بتبويب الفريق: ' + (kitchenOf(o.kitchen).coord || 'فاضي') : ' — هالمطبخ مش من مطابخك بتبويب الفريق') + '.';
 }
 async function saveOne(extra) {
   const o = LJ; const fresh = await fileStatus(o.fileId);
@@ -1425,10 +1478,10 @@ async function lApprove() {
   if (!confirm('بعد الاعتماد الجرد بينقفل وما بيتعدّل من الصفحة. تعتمد؟')) return;
   $('lApprove').disabled = true; status('جاري الاعتماد…', 'info');
   try {
-    const { sid } = await saveOne({ status: 'معتمد', approvedBy: D.user.name, approvedAt: nowText() });
-    // قفل التبويب بملف الجرد: بيضل بس المنسق اللي اعتمد (والمراقب لأنه صاحب الملف)
+    const { sid, book } = await saveOne({ status: 'معتمد', approvedBy: D.user.name, approvedAt: nowText() });
+    // قفل صفحة الجرد: بيضل بس المنسق (صاحب الشيت) يقدر يعدّلها
     let lockNote = '';
-    await fBatch(LJ.fileId, [{ addProtectedRange: { protectedRange: { range: { sheetId: sid }, description: 'جرد معتمد', warningOnly: false,
+    await fBatch(book, [{ addProtectedRange: { protectedRange: { range: { sheetId: sid }, description: 'جرد معتمد', warningOnly: false,
       editors: { users: [D.user.email] } } } }]).catch(() => { lockNote = '\n(ما قدرت أقفل التبويب بالملف، بس بالصفحة مقفول)'; });
     status('✅ انعتمد الجرد.' + lockNote, 'ok'); renderOne();
   } catch (e) { status('❌ ' + e.message, 'err'); }
@@ -1438,9 +1491,9 @@ async function lUnapprove() {
   if (!confirm('بدك ترجّع الجرد مسودة عشان ينفتح للتعديل؟')) return;
   status('جاري إلغاء الاعتماد…', 'info');
   try {
-    const meta = await fMeta(LJ.fileId), sh = meta.sheets.find(x => x.properties.title === JTAB) || meta.sheets[0];
-    const del = (sh.protectedRanges || []).filter(p => p.description === 'جرد معتمد').map(p => ({ deleteProtectedRange: { protectedRangeId: p.protectedRangeId } }));
-    if (del.length) await fBatch(LJ.fileId, del).catch(() => {});
+    const { book, sheetId } = splitId(LJ.fileId), meta = await fMeta(book), sh = meta.sheets.find(x => x.properties.sheetId === sheetId);
+    const del = ((sh && sh.protectedRanges) || []).filter(p => p.description === 'جرد معتمد').map(p => ({ deleteProtectedRange: { protectedRangeId: p.protectedRangeId } }));
+    if (del.length) await fBatch(book, del).catch(() => {});
     await saveOne({ status: 'مسودة', approvedBy: '', approvedAt: '' });
     status('✅ رجع الجرد مسودة.', 'ok'); renderOne();
   } catch (e) { status('❌ ' + e.message, 'err'); }
@@ -1484,6 +1537,7 @@ async function start(interactive) {
     const last = LS.get('kitchen', ''); if (D.kitchens.some(x => x.name === last)) { $('kitchen').value = last; $('jKitchen').value = last; $('cKitchen').value = last; }
     { const y = new Date(); y.setDate(y.getDate() - 1); $('cDate').value = dayStr(y); $('cDate').max = todayStr(); }
     $('jDate').value = todayStr(); $('jDate').max = todayStr();
+    coordStartup(); // المنسق: شيت الجرد تبعه بينعمل ويتشارك مع مراقبينه بالخلفية
     if (fillKs.length) await refreshDates();
   } catch (e) {
     $('login').classList.remove('hidden'); $('app').classList.add('hidden');
