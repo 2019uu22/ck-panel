@@ -1358,7 +1358,7 @@ async function formatIndex(id) {
   const req = [].concat(Array.from({ length: oldRules }, () => ({ deleteConditionalFormatRule: { sheetId: sid, index: 0 } })), [
     { setDataValidation: { range: rng(5, 6) } },
     { repeatCell: { range: rng(9, 12), cell: { userEnteredFormat: { numberFormat: { type: 'DATE_TIME', pattern: 'dd/mm/yyyy hh:mm' } } }, fields: 'userEnteredFormat.numberFormat' } },
-    { updateSheetProperties: { properties: { sheetId: sid, rightToLeft: true, gridProperties: { frozenRowCount: 1 }, tabColor: C(15, 94, 140) }, fields: 'rightToLeft,gridProperties.frozenRowCount,tabColor' } },
+    { updateSheetProperties: { properties: { sheetId: sid, rightToLeft: true, gridProperties: { frozenRowCount: 1, columnCount: 14, rowCount: 2000 }, tabColor: C(15, 94, 140) }, fields: 'rightToLeft,gridProperties.frozenRowCount,gridProperties.columnCount,gridProperties.rowCount,tabColor' } },
     { repeatCell: { range: { sheetId: sid, startRowIndex: 0, endRowIndex: 1 }, cell: { userEnteredFormat: { backgroundColor: C(15, 94, 140), horizontalAlignment: 'CENTER', verticalAlignment: 'MIDDLE', wrapStrategy: 'WRAP', textFormat: { bold: true, fontSize: 11, foregroundColor: C(255, 255, 255) } } }, fields: 'userEnteredFormat' } },
     { updateDimensionProperties: { range: { sheetId: sid, dimension: 'ROWS', startIndex: 0, endIndex: 1 }, properties: { pixelSize: 40 }, fields: 'pixelSize' } },
     { updateDimensionProperties: { range: { sheetId: sid, dimension: 'ROWS', startIndex: 1, endIndex: 2000 }, properties: { pixelSize: 28 }, fields: 'pixelSize' } },
@@ -1530,7 +1530,7 @@ async function writeJard(o) {
     const meta = await fMeta(book), ex = meta.sheets.find(x => x.properties.title === title);
     if (ex) sid = ex.properties.sheetId;
     else {
-      const r = await fBatch(book, [{ addSheet: { properties: { title, rightToLeft: true, gridProperties: { frozenRowCount: ROW_HDR } } } }]);
+      const r = await fBatch(book, [{ addSheet: { properties: { title, rightToLeft: true, gridProperties: { frozenRowCount: ROW_HDR, columnCount: 8, rowCount: 2000 } } } }]);
       sid = r.replies[0].addSheet.properties.sheetId; created = true;
     }
     o.fileId = book + '#' + sid; o.tab = title;
@@ -1552,7 +1552,7 @@ async function writeJard(o) {
   return { meta, sid, book };
 }
 // تنسيق ورقة جرد (نسخة 4): رأس مرتب، جدول بحدود، ألوان للمطابق/الزيادة/النقص، وفلتر
-const TAB_FMT = 'تنسيق4';
+const TAB_FMT = 'تنسيق5';
 function tabFormat(sid, oldRules) {
   const C = (r, g, b) => ({ red: r / 255, green: g / 255, blue: b / 255 });
   const R = (r1, r2, c1, c2) => ({ sheetId: sid, startRowIndex: r1, endRowIndex: r2, startColumnIndex: c1, endColumnIndex: c2 });
@@ -1561,21 +1561,31 @@ function tabFormat(sid, oldRules) {
   const width = (i, px) => ({ updateDimensionProperties: { range: { sheetId: sid, dimension: 'COLUMNS', startIndex: i, endIndex: i + 1 }, properties: { pixelSize: px }, fields: 'pixelSize' } });
   const height = (r1, r2, px) => ({ updateDimensionProperties: { range: { sheetId: sid, dimension: 'ROWS', startIndex: r1, endIndex: r2 }, properties: { pixelSize: px }, fields: 'pixelSize' } });
   const req = Array.from({ length: oldRules || 0 }, () => ({ deleteConditionalFormatRule: { sheetId: sid, index: 0 } }));
+  const merge = (r1, r2, c1, c2) => ({ mergeCells: { range: R(r1, r2, c1, c2), mergeType: 'MERGE_ALL' } });
+  const LBL = C(241, 245, 249), INK = C(30, 41, 59), BLUE = C(15, 94, 140);
   req.push(
-    { updateSheetProperties: { properties: { sheetId: sid, rightToLeft: true, gridProperties: { frozenRowCount: H }, tabColor: C(28, 135, 184) }, fields: 'rightToLeft,gridProperties.frozenRowCount,tabColor' } },
-    // الكل: خط ومحاذاة
-    { repeatCell: { range: R(0, END, 0, 8), cell: { userEnteredFormat: { verticalAlignment: 'MIDDLE', textFormat: { fontFamily: 'Arial', fontSize: 10 } } }, fields: 'userEnteredFormat.verticalAlignment,userEnteredFormat.textFormat.fontFamily,userEnteredFormat.textFormat.fontSize' } },
-    // العنوان
-    { repeatCell: { range: R(0, 1, 0, 3), cell: { userEnteredFormat: { textFormat: { bold: true, fontSize: 16, foregroundColor: C(15, 94, 140) } } }, fields: 'userEnteredFormat.textFormat.bold,userEnteredFormat.textFormat.fontSize,userEnteredFormat.textFormat.foregroundColor' } },
-    height(0, 1, 38),
-    // بيانات الجرد (صفوف 2-9): العنوان رمادي-أزرق والقيمة أبيض، بحدود
-    { repeatCell: { range: R(1, 9, 0, 1), cell: { userEnteredFormat: { backgroundColor: C(232, 240, 247), textFormat: { bold: true, foregroundColor: C(40, 60, 80) } } }, fields: 'userEnteredFormat.backgroundColor,userEnteredFormat.textFormat.bold,userEnteredFormat.textFormat.foregroundColor' } },
-    { repeatCell: { range: R(1, 9, 1, 6), cell: { userEnteredFormat: { backgroundColor: C(255, 255, 255), wrapStrategy: 'CLIP' } }, fields: 'userEnteredFormat.backgroundColor,userEnteredFormat.wrapStrategy' } },
-    { repeatCell: { range: R(6, 7, 2, 3), cell: { userEnteredFormat: { backgroundColor: C(232, 240, 247), textFormat: { bold: true } } }, fields: 'userEnteredFormat.backgroundColor,userEnteredFormat.textFormat.bold' } },
-    { repeatCell: { range: R(6, 7, 4, 5), cell: { userEnteredFormat: { backgroundColor: C(232, 240, 247), textFormat: { bold: true } } }, fields: 'userEnteredFormat.backgroundColor,userEnteredFormat.textFormat.bold' } },
+    // 8 أعمدة بس (الباقي بينحذف) و2000 صف
+    { updateSheetProperties: { properties: { sheetId: sid, rightToLeft: true, gridProperties: { frozenRowCount: H, columnCount: 8, rowCount: END }, tabColor: C(28, 135, 184) }, fields: 'rightToLeft,gridProperties.frozenRowCount,gridProperties.columnCount,gridProperties.rowCount,tabColor' } },
+    { unmergeCells: { range: R(0, 10, 0, 8) } },
+    // الكل: خط ومحاذاة وخلفية بيضا
+    { repeatCell: { range: R(0, END, 0, 8), cell: { userEnteredFormat: { backgroundColor: C(255, 255, 255), verticalAlignment: 'MIDDLE', textFormat: { fontFamily: 'Arial', fontSize: 10, foregroundColor: INK } } }, fields: 'userEnteredFormat.backgroundColor,userEnteredFormat.verticalAlignment,userEnteredFormat.textFormat.fontFamily,userEnteredFormat.textFormat.fontSize,userEnteredFormat.textFormat.foregroundColor' } },
+    // العنوان (A1:C1) ورابط الرجوع (D1:H1)
+    merge(0, 1, 0, 3), merge(0, 1, 3, 8),
+    { repeatCell: { range: R(0, 1, 0, 3), cell: { userEnteredFormat: { textFormat: { bold: true, fontSize: 17, foregroundColor: BLUE } } }, fields: 'userEnteredFormat.textFormat.bold,userEnteredFormat.textFormat.fontSize,userEnteredFormat.textFormat.foregroundColor' } },
+    height(0, 1, 44),
+    // بطاقة البيانات: العنوان بعمود A، والقيمة مدموجة B:H
+    merge(1, 2, 1, 8), merge(2, 3, 1, 8), merge(3, 4, 1, 8), merge(4, 5, 1, 8), merge(5, 6, 1, 8), merge(6, 7, 5, 8), merge(7, 8, 1, 8), merge(8, 9, 1, 8),
+    { repeatCell: { range: R(1, 9, 0, 1), cell: { userEnteredFormat: { backgroundColor: LBL, horizontalAlignment: 'RIGHT', textFormat: { bold: true, foregroundColor: C(71, 85, 105) } } }, fields: 'userEnteredFormat.backgroundColor,userEnteredFormat.horizontalAlignment,userEnteredFormat.textFormat.bold,userEnteredFormat.textFormat.foregroundColor' } },
+    { repeatCell: { range: R(1, 9, 1, 8), cell: { userEnteredFormat: { horizontalAlignment: 'RIGHT', wrapStrategy: 'WRAP', textFormat: { fontSize: 11 } } }, fields: 'userEnteredFormat.horizontalAlignment,userEnteredFormat.wrapStrategy,userEnteredFormat.textFormat.fontSize' } },
+    { repeatCell: { range: R(1, 2, 1, 8), cell: { userEnteredFormat: { textFormat: { bold: true, fontSize: 12, foregroundColor: BLUE } } }, fields: 'userEnteredFormat.textFormat.bold,userEnteredFormat.textFormat.fontSize,userEnteredFormat.textFormat.foregroundColor' } },
+    // صف الحالة: الحالة | اعتمده | وقت الاعتماد
+    { repeatCell: { range: R(6, 7, 2, 3), cell: { userEnteredFormat: { backgroundColor: LBL, horizontalAlignment: 'CENTER', textFormat: { bold: true, fontSize: 10, foregroundColor: C(71, 85, 105) } } }, fields: 'userEnteredFormat.backgroundColor,userEnteredFormat.horizontalAlignment,userEnteredFormat.textFormat' } },
+    { repeatCell: { range: R(6, 7, 4, 5), cell: { userEnteredFormat: { backgroundColor: LBL, horizontalAlignment: 'CENTER', textFormat: { bold: true, fontSize: 10, foregroundColor: C(71, 85, 105) } } }, fields: 'userEnteredFormat.backgroundColor,userEnteredFormat.horizontalAlignment,userEnteredFormat.textFormat' } },
     { repeatCell: { range: R(6, 7, 1, 2), cell: { userEnteredFormat: { horizontalAlignment: 'CENTER', textFormat: { bold: true, fontSize: 11 } } }, fields: 'userEnteredFormat.horizontalAlignment,userEnteredFormat.textFormat.bold,userEnteredFormat.textFormat.fontSize' } },
-    { updateBorders: { range: R(1, 9, 0, 6), top: strong, bottom: strong, left: line, right: line, innerHorizontal: line, innerVertical: line } },
-    height(1, 9, 26),
+    { repeatCell: { range: R(6, 7, 3, 4), cell: { userEnteredFormat: { horizontalAlignment: 'CENTER' } }, fields: 'userEnteredFormat.horizontalAlignment' } },
+    { repeatCell: { range: R(6, 7, 5, 8), cell: { userEnteredFormat: { horizontalAlignment: 'CENTER' } }, fields: 'userEnteredFormat.horizontalAlignment' } },
+    { updateBorders: { range: R(1, 9, 0, 8), top: strong, bottom: strong, left: strong, right: strong, innerHorizontal: line, innerVertical: line } },
+    height(1, 7, 30), height(7, 9, 40),
     // صف البيانات للصفحة: مخفي
     { updateDimensionProperties: { range: { sheetId: sid, dimension: 'ROWS', startIndex: 9, endIndex: 10 }, properties: { hiddenByUser: true }, fields: 'hiddenByUser' } },
     // رأس الجدول
@@ -1593,13 +1603,10 @@ function tabFormat(sid, oldRules) {
     { setBasicFilter: { filter: { range: R(H - 1, END, 0, 8) } } },
     width(0, 250), width(1, 70), width(2, 105), width(3, 105), width(4, 85), width(5, 95), width(6, 190), width(7, 190),
     // ألوان: الحالة (F) والفرق (E) والصف كله
-    cf(R(H, END, 0, 8), '=$F' + (H + 1) + '="لم يُجرد"', { textFormat: { foregroundColor: C(150, 160, 170) } }),
-    cf(R(H, END, 0, 8), '=$F' + (H + 1) + '="مطابق"', { backgroundColor: C(240, 250, 243) }),
-    cf(R(H, END, 0, 8), '=$F' + (H + 1) + '="نقص"', { backgroundColor: C(255, 246, 232) }),
-    cf(R(H, END, 0, 8), '=$F' + (H + 1) + '="زيادة"', { backgroundColor: C(254, 239, 237) }),
     cf(R(H, END, 4, 5), '=AND(ISNUMBER($E' + (H + 1) + '),$E' + (H + 1) + '=0)', { textFormat: { bold: true, foregroundColor: C(21, 128, 61) } }),
     cf(R(H, END, 4, 5), '=AND(ISNUMBER($E' + (H + 1) + '),$E' + (H + 1) + '<0)', { textFormat: { bold: true, foregroundColor: C(194, 104, 10) } }),
     cf(R(H, END, 4, 5), '=AND(ISNUMBER($E' + (H + 1) + '),$E' + (H + 1) + '>0)', { textFormat: { bold: true, foregroundColor: C(217, 58, 43) } }),
+    cf(R(H, END, 5, 6), '=$F' + (H + 1) + '="لم يُجرد"', { textFormat: { italic: true, foregroundColor: C(150, 160, 170) } }),
     cf(R(H, END, 5, 6), '=$F' + (H + 1) + '="مطابق"', { backgroundColor: C(209, 242, 220), textFormat: { bold: true, foregroundColor: C(21, 128, 61) } }),
     cf(R(H, END, 5, 6), '=$F' + (H + 1) + '="نقص"', { backgroundColor: C(255, 228, 191), textFormat: { bold: true, foregroundColor: C(178, 90, 0) } }),
     cf(R(H, END, 5, 6), '=$F' + (H + 1) + '="زيادة"', { backgroundColor: C(253, 214, 210), textFormat: { bold: true, foregroundColor: C(192, 41, 28) } }),
