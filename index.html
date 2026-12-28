@@ -222,6 +222,10 @@
           </div>
           <button class="btn sec" id="lReload">تحديث</button>
         </div>
+        <div class="card hidden" id="lMoveCard" style="background:#fff9e8;border-color:#f3dfa6">
+          <div style="font-size:14px">📦 عندك <b id="lMoveN"></b> جرد قديم (ملفات منفصلة) لمطابخك. بتقدر تنقلهم لشيت الجرد تبعك، كل جرد بصفحة.</div>
+          <button class="btn go" id="lMove">نقل الجرودات القديمة لشيتي</button>
+        </div>
         <div id="lItems"></div>
       </div>
       <div id="logOne" class="hidden">
@@ -1247,10 +1251,44 @@ async function listJards() {
   D.books = await findBooks();
   const ids = [...new Set(Object.values(D.books))], out = [];
   await Promise.all(ids.map(async id => { try { out.push(...await readIndex(id)); } catch (e) { console.warn('index', id, e); } }));
+  try {
+    // الجرد القديم اللي انتقل (أو إله صفحة بنفس المطبخ واليوم والوقت بشيت المنسق) ما بيتكرر
+    const have = new Set(out.map(x => keyOf(x.kitchen, x.date, x.when)));
+    out.push(...(await listLegacy()).filter(x => !have.has(keyOf(x.kitchen, x.date, x.when))));
+  } catch (e) { console.warn('legacy', e); }
   return out;
 }
-const splitId = fid => { const [book, sid] = String(fid).split('#'); return { book, sheetId: Number(sid) }; };
-async function fileStatus(fid) { const { book, sheetId } = splitId(fid); const x = (await readIndex(book)).find(r => r.sheetId === sheetId); return x || { status: '؟' }; }
+// الجرودات القديمة: كل جرد كان ملف لحاله (علامة ckJard بالدرايف)
+async function listLegacy() {
+  const q = "properties has { key='ckJard' and value='1' } and trashed=false and mimeType='application/vnd.google-apps.spreadsheet'";
+  let files = [], tok = '';
+  do {
+    const j = await api(DRV + '?pageSize=1000&fields=' + encodeURIComponent('nextPageToken,files(id,properties,modifiedTime,ownedByMe)') + '&q=' + encodeURIComponent(q) + (tok ? '&pageToken=' + tok : ''));
+    files = files.concat(j.files || []); tok = j.nextPageToken || '';
+  } while (tok);
+  const out = files.filter(f => (f.properties || {}).ckMoved !== '1').map(f => { const p = f.properties || {}; return { fileId: f.id, book: f.id, legacy: true, kitchen: p.kitchen || '', date: p.date || '', when: p.when === 'b' ? 'قبل الطبخ' : 'بعد الطبخ', email: p.email || '', monitor: p.monitor || '', sharedWithMe: f.ownedByMe === false }; });
+  for (let i = 0; i < out.length; i += 8) {
+    await Promise.all(out.slice(i, i + 8).map(async x => {
+      try { const v = await fGet(x.fileId, sq(JTAB) + '!B6:B7'); x.updated = String((v[0] || [])[0] || ''); Object.assign(x, parseStatus((v[1] || [])[0])); }
+      catch (e) { x.status = '؟'; }
+    }));
+  }
+  return out;
+}
+function parseStatus(t) {
+  t = String(t || '');
+  if (!/^معتمد/.test(t)) return { status: 'مسودة', approvedBy: '', approvedAt: '' };
+  const p = t.split('—').map(x => x.trim());
+  return { status: 'معتمد', approvedBy: p[1] || '', approvedAt: p[2] || '' };
+}
+const splitId = fid => { const [book, sid] = String(fid).split('#'); return sid === undefined ? { book, sheetId: null, legacy: true } : { book, sheetId: Number(sid) }; };
+// صفحة الجرد جوّا الشيت (القديم: تبويب "الجرد")
+const sheetOf = (meta, fid) => { const { sheetId, legacy } = splitId(fid); return legacy ? (meta.sheets.find(x => x.properties.title === JTAB) || meta.sheets[0]) : meta.sheets.find(x => x.properties.sheetId === sheetId); };
+async function fileStatus(fid) {
+  const { book, sheetId, legacy } = splitId(fid);
+  if (legacy) { const v = await fGet(book, sq(JTAB) + '!B7'); return parseStatus((v[0] || [])[0]); }
+  const x = (await readIndex(book)).find(r => r.sheetId === sheetId); return x || { status: '؟' };
+}
 const keyOf = (kitchen, date, when) => norm(kitchen) + '|' + date + '|' + (/قبل|before/.test(when) ? 'b' : 'a');
 function jardStats(items) {
   let counted = 0, plus = 0, minus = 0;
@@ -1293,6 +1331,15 @@ async function shareWith(fileId, emails, role) {
 const tabTitle = (kitchen, date, when) => (String(kitchen).replace(/[:\\/?*\[\]']/g, ' ').slice(0, 70) + ' ' + date.split('-').reverse().join('-') + ' ' + (when === 'before' || /قبل/.test(when) ? 'قبل' : 'بعد')).replace(/\s+/g, ' ').trim();
 async function writeJard(o) {
   let book, sid, created = false;
+  if (o.fileId && splitId(o.fileId).legacy) {
+    // جرد قديم (ملف لحاله): بيتحدّث بمكانه
+    book = o.fileId;
+    await api(F(book, '/values/' + encodeURIComponent(sq(JTAB) + '!A1:H2000') + ':clear'), { method: 'POST', body: '{}' });
+    await fPut(book, sq(JTAB) + '!A1', jardLines(o));
+    const meta = await fMeta(book), sh = sheetOf(meta, book);
+    o.url = meta.spreadsheetUrl || ('https://docs.google.com/spreadsheets/d/' + book + '/edit'); o.shareFails = [];
+    return { meta, sid: sh.properties.sheetId, book };
+  }
   if (o.fileId) ({ book, sheetId: sid } = splitId(o.fileId));
   else {
     book = (await bookFor(o.kitchen)).id;
@@ -1368,7 +1415,10 @@ async function logList() {
   $('logOne').classList.add('hidden'); $('logList').classList.remove('hidden');
   const box = $('lItems'); box.replaceChildren(); status('جاري قراءة سجل الجرد…', 'info');
   try {
-    const idx = (await listJards()).filter(canSee)
+    const all = (await listJards()).filter(canSee);
+    const mv = all.filter(x => x.legacy && coordOf(x.kitchen).email && norm(coordOf(x.kitchen).email) === norm(D.user.email));
+    $('lMoveCard').classList.toggle('hidden', !mv.length); $('lMoveN').textContent = mv.length; LMOVE = mv;
+    const idx = all
       .filter(x => !ks.value || norm(x.kitchen) === norm(ks.value)).filter(x => !$('lStatus').value || x.status === $('lStatus').value)
       .sort((a, b) => (b.date + b.updated).localeCompare(a.date + a.updated));
     status(idx.length ? '' : 'ما في جرودات محفوظة.', idx.length ? '' : 'info');
@@ -1378,7 +1428,7 @@ async function logList() {
       const dt = el('div', { class: 'dt' }); dt.append(el('b', null, Number(dd) || '?'), el('small', null, (Number(mm) || '') + '/' + (yy || '')));
       const inf = el('div', { class: 'inf' });
       const l1 = el('div'); l1.append(el('b', null, x.kitchen + ' '), el('span', { class: 'badge ' + (ok ? 'a' : 'd') }, ok ? '✔ معتمد' : '✎ مسودة')); inf.append(l1);
-      inf.append(el('small', null, x.when + ' · ' + x.monitor));
+      inf.append(el('small', null, x.when + ' · ' + x.monitor + (x.legacy ? ' · 📄 ملف قديم' : '')));
       inf.append(el('small', null, ok ? 'اعتمده ' + x.approvedBy : 'آخر تعديل: ' + (x.updated || '—')));
       b.append(dt, inf, el('span', { style: 'color:#9aa5b1;font-size:20px' }, '‹'));
       b.onclick = () => openJard(x.fileId);
@@ -1387,7 +1437,7 @@ async function logList() {
   } catch (e) { status('❌ ' + e.message, 'err'); }
 }
 async function openJardData(fid) {
-  const { book, sheetId } = splitId(fid), meta = await fMeta(book), sh = meta.sheets.find(x => x.properties.sheetId === sheetId);
+  const { book } = splitId(fid), meta = await fMeta(book), sh = sheetOf(meta, fid);
   if (!sh) throw new Error('صفحة الجرد مش موجودة بشيت الجرد.');
   const v = await fGet(book, sq(sh.properties.title) + '!A1:H2000');
   const g = (r, c) => { const x = (v[r - 1] || [])[c]; return x == null ? '' : x; };
@@ -1408,7 +1458,7 @@ async function openJard(fileId) {
     catch (e) { throw new Error(e.code === 403 || e.code === 404 ? 'ما إلك صلاحية على شيت هالجرد.' : e.message); }
     const when = /قبل/.test(x.when) ? 'before' : 'after';
     const cut = when === 'before' ? (() => { const d = new Date(x.date + 'T12:00:00'); d.setDate(d.getDate() - 1); return dayStr(d); })() : x.date;
-    LJ = Object.assign({}, x, data, { when, cut, url: 'https://docs.google.com/spreadsheets/d/' + x.book + '/edit#gid=' + x.sheetId });
+    LJ = Object.assign({}, x, data, { when, cut, url: 'https://docs.google.com/spreadsheets/d/' + x.book + '/edit' + (x.legacy ? '' : '#gid=' + x.sheetId) });
     $('logList').classList.add('hidden'); $('logOne').classList.remove('hidden');
     renderOne(); status('', '');
   } catch (e) { status('❌ ' + e.message, 'err'); }
@@ -1474,6 +1524,34 @@ async function lRefresh() {
   } catch (e) { status('❌ ' + e.message, 'err'); }
   finally { $('lRefresh').disabled = false; }
 }
+// نقل الجرودات القديمة (ملفات منفصلة) لشيت جرد المنسق: كل جرد صفحة + سطر بالفهرس
+let LMOVE = [];
+async function lMove() {
+  const list = LMOVE.slice(); if (!list.length) return;
+  if (!confirm('رح أنقل ' + list.length + ' جرد قديم لشيت الجرد تبعك (كل جرد صفحة)، مع الكميات والملاحظات والحالة.\nالملفات القديمة ما بتنحذف، بس ما عادت تطلع بالسجل. نكمل؟')) return;
+  $('lMove').disabled = true; let ok = 0; const fail = [];
+  try {
+    const { id } = await bookFor(list[0].kitchen);
+    for (const [i, x] of list.entries()) {
+      status('جاري النقل… ' + (i + 1) + ' من ' + list.length + ': ' + x.kitchen + ' ' + fmtDay(x.date), 'info');
+      try {
+        const idx = await readIndex(id);
+        if (idx.some(r => keyOf(r.kitchen, r.date, r.when) === keyOf(x.kitchen, x.date, x.when))) throw new Error('في جرد بنفس المطبخ واليوم والوقت بشيتك');
+        const data = await openJardData(x.fileId);
+        const when = /قبل/.test(x.when) ? 'before' : 'after';
+        const o = { fileId: '', kitchen: x.kitchen, date: x.date, when, cut: null, monitor: x.monitor, email: x.email, updated: x.updated || nowText(),
+          status: x.status === 'معتمد' ? 'معتمد' : 'مسودة', approvedBy: x.approvedBy || '', approvedAt: x.approvedAt || '', mNote: data.mNote || '', sNote: data.sNote || '', items: data.items };
+        const { sid, book } = await writeJard(o);
+        if (o.status === 'معتمد') await fBatch(book, [{ addProtectedRange: { protectedRange: { range: { sheetId: sid }, description: 'جرد معتمد', warningOnly: false, editors: { users: [D.user.email] } } } }]).catch(() => {});
+        await api(DRV + '/' + x.fileId + '?fields=id', { method: 'PATCH', body: JSON.stringify({ properties: { ckMoved: '1' } }) }).catch(() => {});
+        ok++;
+      } catch (e) { fail.push(x.kitchen + ' ' + fmtDay(x.date) + ': ' + e.message); }
+    }
+  } catch (e) { fail.push(e.message); }
+  $('lMove').disabled = false;
+  await logList();
+  status('✅ انتقل ' + ok + ' جرد لشيتك.' + (fail.length ? '\n⚠️ ما انتقل ' + fail.length + ':\n' + fail.slice(0, 10).join('\n') : ''), fail.length ? 'info' : 'ok');
+}
 async function lApprove() {
   if (!confirm('بعد الاعتماد الجرد بينقفل وما بيتعدّل من الصفحة. تعتمد؟')) return;
   $('lApprove').disabled = true; status('جاري الاعتماد…', 'info');
@@ -1491,7 +1569,7 @@ async function lUnapprove() {
   if (!confirm('بدك ترجّع الجرد مسودة عشان ينفتح للتعديل؟')) return;
   status('جاري إلغاء الاعتماد…', 'info');
   try {
-    const { book, sheetId } = splitId(LJ.fileId), meta = await fMeta(book), sh = meta.sheets.find(x => x.properties.sheetId === sheetId);
+    const { book } = splitId(LJ.fileId), meta = await fMeta(book), sh = sheetOf(meta, LJ.fileId);
     const del = ((sh && sh.protectedRanges) || []).filter(p => p.description === 'جرد معتمد').map(p => ({ deleteProtectedRange: { protectedRangeId: p.protectedRangeId } }));
     if (del.length) await fBatch(book, del).catch(() => {});
     await saveOne({ status: 'مسودة', approvedBy: '', approvedAt: '' });
@@ -1575,7 +1653,7 @@ window.addEventListener('load', () => {
   document.querySelectorAll('.seg button').forEach(b => b.onclick = () => { $('cooked').value = b.dataset.v; cookedUI(); });
   $('save').onclick = save;
   $('cRead').onclick = cmpRead; $('cRun').onclick = cmpRun;
-  $('gAdd').onclick = gAdd; $('lRefresh').onclick = lRefresh;
+  $('gAdd').onclick = gAdd; $('lRefresh').onclick = lRefresh; $('lMove').onclick = lMove;
   ['cKitchen', 'cDate'].forEach(id => $(id).onchange = () => { C = null; $('cCard').classList.add('hidden'); $('cDishBox').classList.add('hidden'); $('cInfo').textContent = ''; });
   $('cTol').oninput = () => { if (C && C.report) cmpRun(); };
   $('cCopy').onclick = async () => { if (!C || !C.report) return; const t = cmpText();
