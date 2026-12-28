@@ -1577,7 +1577,7 @@ async function writeJard(o) {
   return { meta, sid, book };
 }
 // تنسيق ورقة جرد (نسخة 4): رأس مرتب، جدول بحدود، ألوان للمطابق/الزيادة/النقص، وفلتر
-const TAB_FMT = 'تنسيق7';
+const TAB_FMT = 'تنسيق8';
 function tabFormat(sid, oldRules) {
   const C = (r, g, b) => ({ red: r / 255, green: g / 255, blue: b / 255 });
   const R = (r1, r2, c1, c2) => ({ sheetId: sid, startRowIndex: r1, endRowIndex: r2, startColumnIndex: c1, endColumnIndex: c2 });
@@ -1591,7 +1591,11 @@ function tabFormat(sid, oldRules) {
   req.push(
     // 12 عمود: A-H الجدول، I فاصل، J-K بطاقة البيانات، L مخفي للصفحة. ثابت: العنوان ورأس الجدول
     { updateSheetProperties: { properties: { sheetId: sid, rightToLeft: true, gridProperties: { frozenRowCount: BH, columnCount: 12, rowCount: END }, tabColor: C(28, 135, 184) }, fields: 'rightToLeft,gridProperties.frozenRowCount,gridProperties.columnCount,gridProperties.rowCount,tabColor' } },
-    { unmergeCells: { range: R(0, 12, 0, 12) } },
+    { unmergeCells: { range: R(0, END, 0, 12) } },
+    // مسح أي تنسيق قديم (ألوان، حدود، خطوط، محاذاة) وأي قوائم قديمة، وإظهار كل الصفوف
+    { repeatCell: { range: R(0, END, 0, 12), cell: {}, fields: 'userEnteredFormat,dataValidation' } },
+    { updateDimensionProperties: { range: { sheetId: sid, dimension: 'ROWS', startIndex: 0, endIndex: END }, properties: { hiddenByUser: false, pixelSize: 26 }, fields: 'hiddenByUser,pixelSize' } },
+    { updateDimensionProperties: { range: { sheetId: sid, dimension: 'COLUMNS', startIndex: 0, endIndex: 12 }, properties: { hiddenByUser: false }, fields: 'hiddenByUser' } },
     fmt(R(0, END, 0, 12), { backgroundColor: C(255, 255, 255), verticalAlignment: 'MIDDLE', wrapStrategy: 'OVERFLOW_CELL', textFormat: { fontFamily: 'Arial', fontSize: 10, foregroundColor: INK } },
       'userEnteredFormat.backgroundColor,userEnteredFormat.verticalAlignment,userEnteredFormat.wrapStrategy,userEnteredFormat.textFormat.fontFamily,userEnteredFormat.textFormat.fontSize,userEnteredFormat.textFormat.foregroundColor'),
     // صف 1: العنوان (A1:G1) ورابط الرجوع (H1)
