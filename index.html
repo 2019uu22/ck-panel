@@ -1191,7 +1191,11 @@ function jardSum() {
 /* ---- الجرد: كل جرد شيت على درايف المراقب، والسجل بشيت المخزون ---- */
 const JTAB = 'الجرد';           // اسم التبويب جوّا ملف الجرد
 const IDX_HEAD = ['رقم الملف', 'المطبخ', 'التاريخ', 'وقت الجرد', 'المراقب', 'إيميل المراقب', 'آخر تعديل', 'الحالة', 'اعتمده', 'وقت الاعتماد', 'أصناف مجرودة', 'زيادة', 'نقص', 'الرابط'];
-const ROW_HDR = 11; // صف عناوين الأصناف بملف الجرد، والأصناف من الصف اللي بعده
+const ROW_HDR = 11; // الملفات القديمة: صف عناوين الأصناف، والأصناف من الصف اللي بعده
+// شكل ورقة الجرد بشيت المنسق: صف 1 العنوان، صف 2 رأس الجدول (فلتر)، الأصناف من صف 3،
+// وبطاقة البيانات على الجنب J2:K11، والبيانات للصفحة بعمود L المخفي
+const BH = 2;
+const isNewTab = v => String(((v[0] || [])[0]) || '').startsWith('مطابقة جرد —') || String(((v[1] || [])[0]) || '') === 'الصنف';
 const nowText = () => { const n = new Date(); return fmtDay(dayStr(n)) + ' ' + ('0' + n.getHours()).slice(-2) + ':' + ('0' + n.getMinutes()).slice(-2); };
 const whenText = (w, cut) => w === 'before' ? 'قبل الطبخ' + (cut ? ' (الرصيد بنهاية ' + fmtDay(cut) + ')' : '') : 'بعد الطبخ';
 const jardReady = () => true;
@@ -1281,18 +1285,36 @@ async function readIndex(id) {
 }
 // بيكتب الفهرس كله من جديد مرتب من الأحدث للأقدم، والصفحة رابط بيوديك على ورقة الجرد
 // الفهرس للعرض بس: كل خلية معادلة بتقرأ من ورقة الجرد نفسها، ومحمي (المنسق بس)
+// ورقة بالشكل القديم (بطاقة فوق والجدول من صف 11) ← الشكل الجديد. المنسق بس.
+async function migrateTab(id, x) {
+  const data = await openJardData(x.fileId);
+  const o = { fileId: x.fileId, tab: x.tab, kitchen: x.kitchen, date: x.date, when: /قبل/.test(x.when) ? 'before' : 'after', cut: null, monitor: x.monitor, email: x.email,
+    updated: x.updated, status: x.status, approvedBy: x.approvedBy, approvedAt: x.approvedAt, mNote: data.mNote, sNote: data.sNote, items: data.items };
+  const reqs = [{ unmergeCells: { range: { sheetId: x.sheetId, startRowIndex: 0, endRowIndex: 2000, startColumnIndex: 0, endColumnIndex: 8 } } },
+    { clearBasicFilter: { sheetId: x.sheetId } },
+    { updateSheetProperties: { properties: { sheetId: x.sheetId, gridProperties: { columnCount: 12, rowCount: 2000, frozenRowCount: 0 } }, fields: 'gridProperties.columnCount,gridProperties.rowCount,gridProperties.frozenRowCount' } },
+    { updateDimensionProperties: { range: { sheetId: x.sheetId, dimension: 'ROWS', startIndex: 0, endIndex: 2000 }, properties: { hiddenByUser: false }, fields: 'hiddenByUser' } }]
+    .concat((x._prot || []).filter(p => p.description === 'حالة الجرد').map(p => ({ deleteProtectedRange: { protectedRangeId: p.protectedRangeId } })));
+  await fBatch(id, reqs).catch(async () => { await fBatch(id, reqs.filter(r => !r.clearBasicFilter)); });
+  await api(F(id, '/values:batchClear'), { method: 'POST', body: JSON.stringify({ ranges: [sq(x.tab) + '!A1:L2000'] }) });
+  const L = jardLines(o, id), Q = sq(x.tab);
+  await api(F(id, '/values:batchUpdate'), { method: 'POST', body: JSON.stringify({ valueInputOption: 'USER_ENTERED', data: [
+    { range: Q + '!A1', values: L.title }, { range: Q + '!A2', values: L.table }, { range: Q + '!J2', values: L.card }, { range: Q + '!J7', values: L.st }, { range: Q + '!J10', values: L.notes }, { range: Q + '!L2', values: L.meta }] }) });
+  x.fmt = ''; x.layout = 2; x._prot = (x._prot || []).filter(p => p.description !== 'حالة الجرد');
+}
 async function buildIndex(id, list) {
   list = list || await listBook(id, true);
+  const olds = list.filter(x => x.layout === 1);
+  for (const x of olds) { try { await migrateTab(id, x); } catch (e) { console.warn('migrate', x.tab, e); } await sleep(400); }
   const meta = list.meta || await fMeta(id), ish = meta.sheets.find(x => x.properties.title === ITAB);
   const rows = list.slice().sort((a, b) => (b.date || '').localeCompare(a.date || '') || updKey(b.updated).localeCompare(updKey(a.updated)) || (a.kitchen || '').localeCompare(b.kitchen || ''));
   const esc = t => String(t).replace(/"/g, '""');
-  const vals = [IHDR].concat(rows.map(x => { const Q = sq(x.tab) + '!', st = 'TO_TEXT(' + Q + 'B7)';
+  const vals = [IHDR].concat(rows.map(x => { const Q = sq(x.tab) + '!', st = 'TO_TEXT(' + Q + 'K7)', f = BH + 1;
     return [x.tab,
-      '=' + Q + 'B2', x.date, '=IF(REGEXMATCH(TO_TEXT(' + Q + 'B4),"قبل"),"قبل الطبخ","بعد الطبخ")', '=IFERROR(TRIM(INDEX(SPLIT(' + Q + 'B5,"—"),1)),' + Q + 'B5)',
+      '=' + Q + 'K2', x.date, '=IF(REGEXMATCH(TO_TEXT(' + Q + 'K4),"قبل"),"قبل الطبخ","بعد الطبخ")', '=IFERROR(TRIM(INDEX(SPLIT(' + Q + 'K5,"—"),1)),' + Q + 'K5)',
       '=IF(REGEXMATCH(' + st + ',"معتمد"),"✔ معتمد",IF(REGEXMATCH(' + st + ',"مرفوض"),"✖ مرفوض","✎ مسودة"))',
-      '=COUNT(' + Q + 'D' + (ROW_HDR + 1) + ':D2000)', '=COUNTIF(' + Q + 'E' + (ROW_HDR + 1) + ':E2000,">0")', '=COUNTIF(' + Q + 'E' + (ROW_HDR + 1) + ':E2000,"<0")',
-      '=' + Q + 'B6', '=IF(REGEXMATCH(' + st + ',"—"),IFERROR(TRIM(INDEX(SPLIT(' + st + ',"—"),2)),""),' + Q + 'D7)', '=IF(REGEXMATCH(' + st + ',"—"),IFERROR(TRIM(INDEX(SPLIT(' + st + ',"—"),3)),""),' + Q + 'F7)',
-      x.email || '', x.sheetId]; }));
+      '=COUNT(' + Q + 'D' + f + ':D2000)', '=COUNTIF(' + Q + 'E' + f + ':E2000,">0")', '=COUNTIF(' + Q + 'E' + f + ':E2000,"<0")',
+      '=' + Q + 'K6', '=' + Q + 'K8', '=' + Q + 'K9', x.email || '', x.sheetId]; }));
   await api(F(id, '/values/' + encodeURIComponent(sq(ITAB) + '!A1:N2000') + ':clear'), { method: 'POST', body: '{}' });
   await fPut(id, sq(ITAB) + '!A1', vals);
   // الروابط: رابط حقيقي على الخلية (زي إدراج ← رابط ← ورقة)، مش معادلة
@@ -1300,19 +1322,16 @@ async function buildIndex(id, list) {
   const isid = ish ? ish.properties.sheetId : 0, linkReqs = [];
   if (ish && rows.length) linkReqs.push({ updateCells: { range: { sheetId: isid, startRowIndex: 1, endRowIndex: 1 + rows.length, startColumnIndex: 0, endColumnIndex: 1 },
     rows: rows.map(x => ({ values: [linkCell(x.tab, x.sheetId, { bold: true, underline: true, foregroundColor: { red: 15 / 255, green: 94 / 255, blue: 140 / 255 } })] })), fields: 'userEnteredValue,userEnteredFormat.textFormat' } });
-  rows.forEach(x => linkReqs.push({ updateCells: { range: { sheetId: x.sheetId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 3, endColumnIndex: 4 },
+  rows.forEach(x => linkReqs.push({ updateCells: { range: { sheetId: x.sheetId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 7, endColumnIndex: 8 },
     rows: [{ values: [linkCell('↩ رجوع للفهرس', isid, { bold: true, underline: true, foregroundColor: { red: 28 / 255, green: 135 / 255, blue: 184 / 255 } })] }], fields: 'userEnteredValue,userEnteredFormat.textFormat' } }));
   if (linkReqs.length) await fBatch(id, linkReqs).catch(e => console.warn('links', e));
   // صيانة الأوراق: صف البيانات، وحماية صف الحالة للمنسق
   // رابط الرجوع بكل ورقة، وصف البيانات للأوراق اللي ناقصها (كله بطلب كتابة واحد)
-  const reqs = [], data = [].concat(rows.filter(x => !x.hasMeta).map(x => ({ range: sq(x.tab) + '!A10', values: [['بيانات (لا تعدّل)', x.date, /قبل/.test(x.when) ? 'b' : 'a', x.email, x.kitchen]] })));
-  if (data.length) await api(F(id, '/values:batchUpdate'), { method: 'POST', body: JSON.stringify({ valueInputOption: 'USER_ENTERED', data }) }).catch(() => {});
+  const reqs = [];
   rows.filter(x => x.fmt !== TAB_FMT).forEach(x => reqs.push(...tabFormat(x.sheetId, x._cf)));
   rows.forEach(x => {
-    if (!(x._prot || []).some(p => p.description === 'حالة الجرد')) {
-      reqs.push({ addProtectedRange: { protectedRange: { range: { sheetId: x.sheetId, startRowIndex: 6, endRowIndex: 7 }, description: 'حالة الجرد', warningOnly: false, editors: { users: [D.user.email] } } } });
-      reqs.push({ setDataValidation: { range: { sheetId: x.sheetId, startRowIndex: 6, endRowIndex: 7, startColumnIndex: 1, endColumnIndex: 2 }, rule: { condition: { type: 'ONE_OF_LIST', values: ['مسودة', 'معتمد', 'مرفوض'].map(v => ({ userEnteredValue: v })) }, showCustomUi: true, strict: false } } });
-    }
+    if (!(x._prot || []).some(p => p.description === 'حالة الجرد2'))
+      reqs.push({ addProtectedRange: { protectedRange: { range: { sheetId: x.sheetId, startRowIndex: 6, endRowIndex: 9, startColumnIndex: 9, endColumnIndex: 11 }, description: 'حالة الجرد2', warningOnly: false, editors: { users: [D.user.email] } } } });
   });
   if (ish && !(meta.sheets.find(x => x.properties.title === ITAB).protectedRanges || []).some(p => p.description === 'الفهرس للعرض'))
     reqs.push({ addProtectedRange: { protectedRange: { range: { sheetId: ish.properties.sheetId }, description: 'الفهرس للعرض', warningOnly: false, editors: { users: [D.user.email] } } } });
@@ -1425,10 +1444,16 @@ function parseStatus(t) {
 const dmyToIso = t => { if (typeof t === 'number') return serToIso(t); const m = String(t || '').replace(/^'/, '').match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/); return m ? m[3] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[1]).slice(-2) : String(t || ''); };
 function parseHead(v, tab, sheetId, id, old) {
   const g = (r, c) => { const x = (v[r - 1] || [])[c]; return x == null ? '' : x; };
+  if (isNewTab(v)) {
+    const mon = String(g(5, 10)).split('—').map(x => x.trim());
+    return { tab, sheetId, book: id, fileId: id + '#' + sheetId, layout: 2, kitchen: String(g(5, 11) || g(2, 10)), date: serToIso(g(2, 11)) || dmyToIso(g(3, 10)),
+      when: g(3, 11) === 'b' ? 'قبل الطبخ' : 'بعد الطبخ', monitor: mon[0] || '', email: String(g(4, 11)) || mon[1] || '', updated: serToText(g(6, 10)),
+      status: stNorm(g(7, 10)), approvedBy: String(g(8, 10)), approvedAt: serToText(g(9, 10)), hasMeta: true, hasBack: true, fmt: String(g(7, 11)) };
+  }
   const meta10 = String(g(10, 0)).startsWith('بيانات');
   const mon = String(g(5, 1)).split('—').map(x => x.trim());
   const st7 = String(g(7, 1)), ps = /—/.test(st7) ? parseStatus(st7) : { status: stNorm(st7), approvedBy: String(g(7, 3)), approvedAt: serToText(g(7, 5)) };
-  const x = { tab, sheetId, book: id, fileId: id + '#' + sheetId,
+  const x = { tab, sheetId, book: id, fileId: id + '#' + sheetId, layout: 1,
     kitchen: meta10 ? String(g(10, 4)) : String(g(2, 1)), date: meta10 ? serToIso(g(10, 1)) : dmyToIso(g(3, 1)),
     when: meta10 ? (g(10, 2) === 'b' ? 'قبل الطبخ' : 'بعد الطبخ') : (/قبل/.test(String(g(4, 1))) ? 'قبل الطبخ' : 'بعد الطبخ'),
     monitor: mon[0] || '', email: meta10 ? String(g(10, 3)) : (mon[1] || ''), updated: serToText(g(6, 1)), status: ps.status, approvedBy: ps.approvedBy, approvedAt: ps.approvedAt, hasMeta: meta10, hasBack: /رجوع/.test(String(g(1, 3))), backFull: false, fmt: String(g(10, 5)) };
@@ -1442,7 +1467,7 @@ async function listBook(id, withMeta) {
   const out = [];
   for (let i = 0; i < tabs.length; i += 40) {
     const part = tabs.slice(i, i + 40);
-    const j = await api(F(id, '/values:batchGet?' + part.map(t => 'ranges=' + encodeURIComponent(sq(t.properties.title) + '!A1:F10')).join('&') + '&valueRenderOption=UNFORMATTED_VALUE'));
+    const j = await api(F(id, '/values:batchGet?' + part.map(t => 'ranges=' + encodeURIComponent(sq(t.properties.title) + '!A1:L11')).join('&') + '&valueRenderOption=UNFORMATTED_VALUE'));
     (j.valueRanges || []).forEach((vr, k) => out.push(Object.assign(parseHead(vr.values || [], part[k].properties.title, part[k].properties.sheetId, id), { _prot: part[k].protectedRanges || [], _cf: (part[k].conditionalFormats || []).length })));
   }
   if (out.some(x => !x.hasMeta)) { try { (await readIndex(id)).forEach(r => { oldIdx[r.sheetId] = r; }); out.forEach(x => { if (!x.hasMeta && oldIdx[x.sheetId]) { const o = oldIdx[x.sheetId]; x.kitchen = x.kitchen || o.kitchen; x.date = o.date || x.date; x.when = o.when || x.when; x.email = x.email || o.email; x.monitor = x.monitor || o.monitor; } }); } catch (e) {} }
@@ -1457,7 +1482,7 @@ async function fileStatus(fid) {
   const { book, sheetId, legacy } = splitId(fid);
   if (legacy) { const v = await fGet(book, sq(JTAB) + '!B7'); return parseStatus((v[0] || [])[0]); }
   const meta = await fMeta(book), sh = meta.sheets.find(x => x.properties.sheetId === sheetId); if (!sh) return { status: '؟' };
-  const v = await fGet(book, sq(sh.properties.title) + '!A1:F10'); return parseHead(v, sh.properties.title, sheetId, book);
+  const v = await fGet(book, sq(sh.properties.title) + '!A1:L11'); return parseHead(v, sh.properties.title, sheetId, book);
 }
 const keyOf = (kitchen, date, when) => norm(kitchen) + '|' + date + '|' + (/قبل|before/.test(when) ? 'b' : 'a');
 function jardStats(items) {
@@ -1476,18 +1501,18 @@ function jardLines(o, book) {
       ['الصنف', 'الوحدة', 'الرصيد الدفتري', 'الكمية الفعلية', 'الفرق', 'الحالة', 'ملاحظات المراقب', 'ملاحظات المشرف']];
     return lines.concat(itemLines(o));
   }
-  return { top: [
-      ['مطابقة جرد', '', '', '↩ رجوع للفهرس'],
-      ['المطبخ', o.kitchen], ['التاريخ', tx(fmtDay(o.date))], ['وقت الجرد', whenText(o.when, o.cut)],
-      ['المراقب', o.monitor + ' — ' + o.email], ['آخر تعديل', tx(o.updated)]],
-    st: [['الحالة', stNorm(o.status), 'اعتمده', o.status === 'معتمد' ? o.approvedBy || '' : '', 'وقت الاعتماد', o.status === 'معتمد' ? tx(o.approvedAt) : '']],
-    rest: [['ملاحظات المراقب', o.mNote || ''], ['ملاحظات المشرف', o.sNote || ''],
-      ['بيانات (لا تعدّل)', o.date, /قبل|before/.test(o.when) ? 'b' : 'a', o.email, o.kitchen],
-      ['الصنف', 'الوحدة', 'الرصيد الدفتري', 'الكمية الفعلية', 'الفرق', 'الحالة', 'ملاحظات المراقب', 'ملاحظات المشرف']].concat(itemLines(o)) };
+  const when = /قبل|before/.test(o.when) ? 'قبل الطبخ' : 'بعد الطبخ';
+  return {
+    title: [['مطابقة جرد — ' + o.kitchen + ' — ' + fmtDay(o.date) + ' (' + when + ')', '', '', '', '', '', '', '↩ رجوع للفهرس']],
+    table: [['الصنف', 'الوحدة', 'الرصيد الدفتري', 'الكمية الفعلية', 'الفرق', 'الحالة', 'ملاحظات المراقب', 'ملاحظات المشرف']].concat(itemLines(o, BH)),
+    card: [['المطبخ', o.kitchen], ['التاريخ', tx(fmtDay(o.date))], ['وقت الجرد', whenText(o.when, o.cut)], ['المراقب', o.monitor + ' — ' + o.email], ['آخر تعديل', tx(o.updated)]],
+    st: [['الحالة', stNorm(o.status)], ['اعتمده', o.status === 'معتمد' ? o.approvedBy || '' : ''], ['وقت الاعتماد', o.status === 'معتمد' ? tx(o.approvedAt) : '']],
+    notes: [['ملاحظات المراقب', o.mNote || ''], ['ملاحظات المشرف', o.sNote || '']],
+    meta: [[o.date], [/قبل|before/.test(o.when) ? 'b' : 'a'], [o.email], [o.kitchen]] };
 }
-function itemLines(o) {
+function itemLines(o, hdr) {
   return o.items.map((it, i) => {
-    const r = ROW_HDR + 1 + i, a = String(it.actual == null ? '' : it.actual).trim();
+    const r = (hdr || ROW_HDR) + 1 + i, a = String(it.actual == null ? '' : it.actual).trim();
     return [it.name, it.unit || '', it.book, a === '' ? '' : num(a),
       '=IF(D' + r + '="","",D' + r + '-C' + r + ')', '=IF(D' + r + '="","لم يُجرد",IF(E' + r + '>0,"زيادة",IF(E' + r + '<0,"نقص","مطابق")))',
       it.mNote || '', it.sNote || ''];
@@ -1530,7 +1555,7 @@ async function writeJard(o) {
     const meta = await fMeta(book), ex = meta.sheets.find(x => x.properties.title === title);
     if (ex) sid = ex.properties.sheetId;
     else {
-      const r = await fBatch(book, [{ addSheet: { properties: { title, rightToLeft: true, gridProperties: { frozenRowCount: ROW_HDR, columnCount: 8, rowCount: 2000 } } } }]);
+      const r = await fBatch(book, [{ addSheet: { properties: { title, rightToLeft: true, gridProperties: { frozenRowCount: BH, columnCount: 12, rowCount: 2000 } } } }]);
       sid = r.replies[0].addSheet.properties.sheetId; created = true;
     }
     o.fileId = book + '#' + sid; o.tab = title;
@@ -1538,12 +1563,12 @@ async function writeJard(o) {
   let T = o.tab, meta = null;
   if (!created) { meta = await fMeta(book); const sh = meta.sheets.find(x => x.properties.sheetId === sid); if (!sh) throw new Error('صفحة الجرد انحذفت من شيت الجرد.'); T = sh.properties.title; }
   o.tab = T;
-  // صف الحالة (7) بيكتبه المنسق بس (محمي عليه)، إلا أول مرة
+  // خانات الحالة (J7:K9) بيكتبها المنسق بس (محمية)، إلا أول مرة. L7 فيه علامة التنسيق
   const L = jardLines(o, book), withSt = created || isCoordOf(o.kitchen), Q = sq(T);
-  // F10 فيه علامة التنسيق: ما بنمسحها
-  const clr = [Q + '!A1:H6', Q + '!A8:H9', Q + '!A10:E10', Q + '!A11:H2000'].concat(withSt ? [Q + '!A7:H7'] : []);
+  const clr = [Q + '!A1:H2000', Q + '!J2:K6', Q + '!J10:K11', Q + '!L2:L5'].concat(withSt ? [Q + '!J7:K9'] : []);
   await api(F(book, '/values:batchClear'), { method: 'POST', body: JSON.stringify({ ranges: clr }) });
-  const data = [{ range: Q + '!A1', values: L.top }, { range: Q + '!A8', values: L.rest }].concat(withSt ? [{ range: Q + '!A7', values: L.st }] : []);
+  const data = [{ range: Q + '!A1', values: L.title }, { range: Q + '!A2', values: L.table }, { range: Q + '!J2', values: L.card }, { range: Q + '!J10', values: L.notes }, { range: Q + '!L2', values: L.meta }]
+    .concat(withSt ? [{ range: Q + '!J7', values: L.st }] : []);
   await api(F(book, '/values:batchUpdate'), { method: 'POST', body: JSON.stringify({ valueInputOption: 'USER_ENTERED', data }) });
   o.url = 'https://docs.google.com/spreadsheets/d/' + book + '/edit#gid=' + sid;
   if (created) await fBatch(book, tabFormat(sid, 0)).catch(e => console.warn('fmt', e));
@@ -1552,72 +1577,63 @@ async function writeJard(o) {
   return { meta, sid, book };
 }
 // تنسيق ورقة جرد (نسخة 4): رأس مرتب، جدول بحدود، ألوان للمطابق/الزيادة/النقص، وفلتر
-const TAB_FMT = 'تنسيق5';
+const TAB_FMT = 'تنسيق7';
 function tabFormat(sid, oldRules) {
   const C = (r, g, b) => ({ red: r / 255, green: g / 255, blue: b / 255 });
   const R = (r1, r2, c1, c2) => ({ sheetId: sid, startRowIndex: r1, endRowIndex: r2, startColumnIndex: c1, endColumnIndex: c2 });
-  const H = ROW_HDR, END = 2000, line = { style: 'SOLID', color: C(220, 228, 236) }, strong = { style: 'SOLID_MEDIUM', color: C(15, 94, 140) };
+  const END = 2000, F1 = BH, line = { style: 'SOLID', color: C(220, 228, 236) }, strong = { style: 'SOLID_MEDIUM', color: C(15, 94, 140) };
+  const LBL = C(241, 245, 249), INK = C(30, 41, 59), BLUE = C(15, 94, 140), MUT = C(71, 85, 105);
   const cf = (range, formula, fmt) => ({ addConditionalFormatRule: { index: 0, rule: { ranges: [range], booleanRule: { condition: { type: 'CUSTOM_FORMULA', values: [{ userEnteredValue: formula }] }, format: fmt } } } });
   const width = (i, px) => ({ updateDimensionProperties: { range: { sheetId: sid, dimension: 'COLUMNS', startIndex: i, endIndex: i + 1 }, properties: { pixelSize: px }, fields: 'pixelSize' } });
   const height = (r1, r2, px) => ({ updateDimensionProperties: { range: { sheetId: sid, dimension: 'ROWS', startIndex: r1, endIndex: r2 }, properties: { pixelSize: px }, fields: 'pixelSize' } });
+  const fmt = (range, f, fields) => ({ repeatCell: { range, cell: { userEnteredFormat: f }, fields } });
   const req = Array.from({ length: oldRules || 0 }, () => ({ deleteConditionalFormatRule: { sheetId: sid, index: 0 } }));
-  const merge = (r1, r2, c1, c2) => ({ mergeCells: { range: R(r1, r2, c1, c2), mergeType: 'MERGE_ALL' } });
-  const LBL = C(241, 245, 249), INK = C(30, 41, 59), BLUE = C(15, 94, 140);
   req.push(
-    // 8 أعمدة بس (الباقي بينحذف) و2000 صف
-    { updateSheetProperties: { properties: { sheetId: sid, rightToLeft: true, gridProperties: { frozenRowCount: H, columnCount: 8, rowCount: END }, tabColor: C(28, 135, 184) }, fields: 'rightToLeft,gridProperties.frozenRowCount,gridProperties.columnCount,gridProperties.rowCount,tabColor' } },
-    { unmergeCells: { range: R(0, 10, 0, 8) } },
-    // الكل: خط ومحاذاة وخلفية بيضا
-    { repeatCell: { range: R(0, END, 0, 8), cell: { userEnteredFormat: { backgroundColor: C(255, 255, 255), verticalAlignment: 'MIDDLE', textFormat: { fontFamily: 'Arial', fontSize: 10, foregroundColor: INK } } }, fields: 'userEnteredFormat.backgroundColor,userEnteredFormat.verticalAlignment,userEnteredFormat.textFormat.fontFamily,userEnteredFormat.textFormat.fontSize,userEnteredFormat.textFormat.foregroundColor' } },
-    // العنوان (A1:C1) ورابط الرجوع (D1:H1)
-    merge(0, 1, 0, 3), merge(0, 1, 3, 8),
-    { repeatCell: { range: R(0, 1, 0, 3), cell: { userEnteredFormat: { textFormat: { bold: true, fontSize: 17, foregroundColor: BLUE } } }, fields: 'userEnteredFormat.textFormat.bold,userEnteredFormat.textFormat.fontSize,userEnteredFormat.textFormat.foregroundColor' } },
-    height(0, 1, 44),
-    // بطاقة البيانات: العنوان بعمود A، والقيمة مدموجة B:H
-    merge(1, 2, 1, 8), merge(2, 3, 1, 8), merge(3, 4, 1, 8), merge(4, 5, 1, 8), merge(5, 6, 1, 8), merge(6, 7, 5, 8), merge(7, 8, 1, 8), merge(8, 9, 1, 8),
-    { repeatCell: { range: R(1, 9, 0, 1), cell: { userEnteredFormat: { backgroundColor: LBL, horizontalAlignment: 'RIGHT', textFormat: { bold: true, foregroundColor: C(71, 85, 105) } } }, fields: 'userEnteredFormat.backgroundColor,userEnteredFormat.horizontalAlignment,userEnteredFormat.textFormat.bold,userEnteredFormat.textFormat.foregroundColor' } },
-    { repeatCell: { range: R(1, 9, 1, 8), cell: { userEnteredFormat: { horizontalAlignment: 'RIGHT', wrapStrategy: 'WRAP', textFormat: { fontSize: 11 } } }, fields: 'userEnteredFormat.horizontalAlignment,userEnteredFormat.wrapStrategy,userEnteredFormat.textFormat.fontSize' } },
-    { repeatCell: { range: R(1, 2, 1, 8), cell: { userEnteredFormat: { textFormat: { bold: true, fontSize: 12, foregroundColor: BLUE } } }, fields: 'userEnteredFormat.textFormat.bold,userEnteredFormat.textFormat.fontSize,userEnteredFormat.textFormat.foregroundColor' } },
-    // صف الحالة: الحالة | اعتمده | وقت الاعتماد
-    { repeatCell: { range: R(6, 7, 2, 3), cell: { userEnteredFormat: { backgroundColor: LBL, horizontalAlignment: 'CENTER', textFormat: { bold: true, fontSize: 10, foregroundColor: C(71, 85, 105) } } }, fields: 'userEnteredFormat.backgroundColor,userEnteredFormat.horizontalAlignment,userEnteredFormat.textFormat' } },
-    { repeatCell: { range: R(6, 7, 4, 5), cell: { userEnteredFormat: { backgroundColor: LBL, horizontalAlignment: 'CENTER', textFormat: { bold: true, fontSize: 10, foregroundColor: C(71, 85, 105) } } }, fields: 'userEnteredFormat.backgroundColor,userEnteredFormat.horizontalAlignment,userEnteredFormat.textFormat' } },
-    { repeatCell: { range: R(6, 7, 1, 2), cell: { userEnteredFormat: { horizontalAlignment: 'CENTER', textFormat: { bold: true, fontSize: 11 } } }, fields: 'userEnteredFormat.horizontalAlignment,userEnteredFormat.textFormat.bold,userEnteredFormat.textFormat.fontSize' } },
-    { repeatCell: { range: R(6, 7, 3, 4), cell: { userEnteredFormat: { horizontalAlignment: 'CENTER' } }, fields: 'userEnteredFormat.horizontalAlignment' } },
-    { repeatCell: { range: R(6, 7, 5, 8), cell: { userEnteredFormat: { horizontalAlignment: 'CENTER' } }, fields: 'userEnteredFormat.horizontalAlignment' } },
-    { updateBorders: { range: R(1, 9, 0, 8), top: strong, bottom: strong, left: strong, right: strong, innerHorizontal: line, innerVertical: line } },
-    height(1, 7, 30), height(7, 9, 40),
-    // صف البيانات للصفحة: مخفي
-    { updateDimensionProperties: { range: { sheetId: sid, dimension: 'ROWS', startIndex: 9, endIndex: 10 }, properties: { hiddenByUser: true }, fields: 'hiddenByUser' } },
-    // رأس الجدول
-    { repeatCell: { range: R(H - 1, H, 0, 8), cell: { userEnteredFormat: { backgroundColor: C(15, 94, 140), horizontalAlignment: 'CENTER', wrapStrategy: 'WRAP', textFormat: { bold: true, fontSize: 10, foregroundColor: C(255, 255, 255) } } }, fields: 'userEnteredFormat.backgroundColor,userEnteredFormat.horizontalAlignment,userEnteredFormat.wrapStrategy,userEnteredFormat.textFormat' } },
-    height(H - 1, H, 34),
-    // جسم الجدول
-    { repeatCell: { range: R(H, END, 0, 8), cell: { userEnteredFormat: { backgroundColor: C(255, 255, 255) } }, fields: 'userEnteredFormat.backgroundColor' } },
-    { repeatCell: { range: R(H, END, 1, 6), cell: { userEnteredFormat: { horizontalAlignment: 'CENTER' } }, fields: 'userEnteredFormat.horizontalAlignment' } },
-    { repeatCell: { range: R(H, END, 2, 5), cell: { userEnteredFormat: { numberFormat: { type: 'NUMBER', pattern: '#,##0.###' } } }, fields: 'userEnteredFormat.numberFormat' } },
-    { repeatCell: { range: R(H, END, 3, 4), cell: { userEnteredFormat: { backgroundColor: C(255, 252, 235), textFormat: { bold: true } } }, fields: 'userEnteredFormat.backgroundColor,userEnteredFormat.textFormat.bold' } },
-    { repeatCell: { range: R(H, END, 6, 8), cell: { userEnteredFormat: { wrapStrategy: 'WRAP', textFormat: { fontSize: 9, foregroundColor: C(90, 100, 110) } } }, fields: 'userEnteredFormat.wrapStrategy,userEnteredFormat.textFormat.fontSize,userEnteredFormat.textFormat.foregroundColor' } },
-    { updateBorders: { range: R(H - 1, END, 0, 8), top: strong, left: line, right: line, innerHorizontal: line, innerVertical: line } },
-    height(H, END, 26),
-    // فلتر على الجدول (الحالة وغيرها)
-    { setBasicFilter: { filter: { range: R(H - 1, END, 0, 8) } } },
-    width(0, 250), width(1, 70), width(2, 105), width(3, 105), width(4, 85), width(5, 95), width(6, 190), width(7, 190),
-    // ألوان: الحالة (F) والفرق (E) والصف كله
-    cf(R(H, END, 4, 5), '=AND(ISNUMBER($E' + (H + 1) + '),$E' + (H + 1) + '=0)', { textFormat: { bold: true, foregroundColor: C(21, 128, 61) } }),
-    cf(R(H, END, 4, 5), '=AND(ISNUMBER($E' + (H + 1) + '),$E' + (H + 1) + '<0)', { textFormat: { bold: true, foregroundColor: C(194, 104, 10) } }),
-    cf(R(H, END, 4, 5), '=AND(ISNUMBER($E' + (H + 1) + '),$E' + (H + 1) + '>0)', { textFormat: { bold: true, foregroundColor: C(217, 58, 43) } }),
-    cf(R(H, END, 5, 6), '=$F' + (H + 1) + '="لم يُجرد"', { textFormat: { italic: true, foregroundColor: C(150, 160, 170) } }),
-    cf(R(H, END, 5, 6), '=$F' + (H + 1) + '="مطابق"', { backgroundColor: C(209, 242, 220), textFormat: { bold: true, foregroundColor: C(21, 128, 61) } }),
-    cf(R(H, END, 5, 6), '=$F' + (H + 1) + '="نقص"', { backgroundColor: C(255, 228, 191), textFormat: { bold: true, foregroundColor: C(178, 90, 0) } }),
-    cf(R(H, END, 5, 6), '=$F' + (H + 1) + '="زيادة"', { backgroundColor: C(253, 214, 210), textFormat: { bold: true, foregroundColor: C(192, 41, 28) } }),
-    // حالة الجرد (B7)
-    cf(R(6, 7, 1, 2), '=REGEXMATCH(TO_TEXT($B$7),"مسودة")', { backgroundColor: C(255, 236, 179), textFormat: { foregroundColor: C(154, 103, 0) } }),
-    cf(R(6, 7, 1, 2), '=REGEXMATCH(TO_TEXT($B$7),"مرفوض")', { backgroundColor: C(253, 214, 210), textFormat: { foregroundColor: C(192, 41, 28) } }),
-    cf(R(6, 7, 1, 2), '=REGEXMATCH(TO_TEXT($B$7),"معتمد")', { backgroundColor: C(209, 242, 220), textFormat: { foregroundColor: C(21, 128, 61) } }),
-    // رابط الرجوع
-    { repeatCell: { range: R(0, 1, 3, 4), cell: { userEnteredFormat: { horizontalAlignment: 'CENTER', textFormat: { bold: true, underline: true, foregroundColor: C(28, 135, 184), link: { uri: '#gid=0' } } } }, fields: 'userEnteredFormat.horizontalAlignment,userEnteredFormat.textFormat' } },
-    { setDataValidation: { range: R(6, 7, 1, 2), rule: { condition: { type: 'ONE_OF_LIST', values: ['مسودة', 'معتمد', 'مرفوض'].map(v => ({ userEnteredValue: v })) }, showCustomUi: true, strict: false } } },
-    { updateCells: { range: R(9, 10, 5, 6), rows: [{ values: [{ userEnteredValue: { stringValue: TAB_FMT } }] }], fields: 'userEnteredValue' } });
+    // 12 عمود: A-H الجدول، I فاصل، J-K بطاقة البيانات، L مخفي للصفحة. ثابت: العنوان ورأس الجدول
+    { updateSheetProperties: { properties: { sheetId: sid, rightToLeft: true, gridProperties: { frozenRowCount: BH, columnCount: 12, rowCount: END }, tabColor: C(28, 135, 184) }, fields: 'rightToLeft,gridProperties.frozenRowCount,gridProperties.columnCount,gridProperties.rowCount,tabColor' } },
+    { unmergeCells: { range: R(0, 12, 0, 12) } },
+    fmt(R(0, END, 0, 12), { backgroundColor: C(255, 255, 255), verticalAlignment: 'MIDDLE', wrapStrategy: 'OVERFLOW_CELL', textFormat: { fontFamily: 'Arial', fontSize: 10, foregroundColor: INK } },
+      'userEnteredFormat.backgroundColor,userEnteredFormat.verticalAlignment,userEnteredFormat.wrapStrategy,userEnteredFormat.textFormat.fontFamily,userEnteredFormat.textFormat.fontSize,userEnteredFormat.textFormat.foregroundColor'),
+    // صف 1: العنوان (A1:G1) ورابط الرجوع (H1)
+    { mergeCells: { range: R(0, 1, 0, 7), mergeType: 'MERGE_ALL' } },
+    fmt(R(0, 1, 0, 8), { backgroundColor: C(232, 241, 248) }, 'userEnteredFormat.backgroundColor'),
+    fmt(R(0, 1, 0, 7), { horizontalAlignment: 'RIGHT', textFormat: { bold: true, fontSize: 14, foregroundColor: BLUE } }, 'userEnteredFormat.horizontalAlignment,userEnteredFormat.textFormat.bold,userEnteredFormat.textFormat.fontSize,userEnteredFormat.textFormat.foregroundColor'),
+    fmt(R(0, 1, 7, 8), { horizontalAlignment: 'CENTER', textFormat: { bold: true, underline: true, foregroundColor: C(28, 135, 184), link: { uri: '#gid=0' } } }, 'userEnteredFormat.horizontalAlignment,userEnteredFormat.textFormat'),
+    height(0, 1, 38),
+    // صف 2: رأس الجدول (عليه الفلتر)
+    fmt(R(1, 2, 0, 8), { backgroundColor: BLUE, horizontalAlignment: 'CENTER', wrapStrategy: 'WRAP', textFormat: { bold: true, fontSize: 10, foregroundColor: C(255, 255, 255) } },
+      'userEnteredFormat.backgroundColor,userEnteredFormat.horizontalAlignment,userEnteredFormat.wrapStrategy,userEnteredFormat.textFormat'),
+    height(1, 2, 32),
+    // الجدول
+    fmt(R(F1, END, 1, 6), { horizontalAlignment: 'CENTER' }, 'userEnteredFormat.horizontalAlignment'),
+    fmt(R(F1, END, 2, 5), { numberFormat: { type: 'NUMBER', pattern: '#,##0.###' } }, 'userEnteredFormat.numberFormat'),
+    fmt(R(F1, END, 3, 4), { backgroundColor: C(255, 252, 235), textFormat: { bold: true } }, 'userEnteredFormat.backgroundColor,userEnteredFormat.textFormat.bold'),
+    fmt(R(F1, END, 6, 8), { wrapStrategy: 'WRAP', textFormat: { fontSize: 9, foregroundColor: C(90, 100, 110) } }, 'userEnteredFormat.wrapStrategy,userEnteredFormat.textFormat.fontSize,userEnteredFormat.textFormat.foregroundColor'),
+    { updateBorders: { range: R(1, END, 0, 8), top: strong, left: line, right: line, innerHorizontal: line, innerVertical: line } },
+    height(F1, END, 26),
+    { setBasicFilter: { filter: { range: R(1, END, 0, 8) } } },
+    // بطاقة البيانات J2:K11
+    fmt(R(1, 11, 9, 10), { backgroundColor: LBL, horizontalAlignment: 'RIGHT', textFormat: { bold: true, foregroundColor: MUT } }, 'userEnteredFormat.backgroundColor,userEnteredFormat.horizontalAlignment,userEnteredFormat.textFormat.bold,userEnteredFormat.textFormat.foregroundColor'),
+    fmt(R(1, 11, 10, 11), { horizontalAlignment: 'RIGHT', wrapStrategy: 'WRAP', textFormat: { fontSize: 10 } }, 'userEnteredFormat.horizontalAlignment,userEnteredFormat.wrapStrategy,userEnteredFormat.textFormat.fontSize'),
+    fmt(R(1, 2, 10, 11), { textFormat: { bold: true, fontSize: 11, foregroundColor: BLUE } }, 'userEnteredFormat.textFormat.bold,userEnteredFormat.textFormat.fontSize,userEnteredFormat.textFormat.foregroundColor'),
+    fmt(R(6, 7, 10, 11), { horizontalAlignment: 'CENTER', textFormat: { bold: true, fontSize: 11 } }, 'userEnteredFormat.horizontalAlignment,userEnteredFormat.textFormat.bold,userEnteredFormat.textFormat.fontSize'),
+    { updateBorders: { range: R(1, 11, 9, 11), top: strong, bottom: strong, left: strong, right: strong, innerHorizontal: line, innerVertical: line } },
+    width(0, 240), width(1, 65), width(2, 100), width(3, 100), width(4, 80), width(5, 90), width(6, 170), width(7, 170), width(8, 18), width(9, 115), width(10, 220),
+    { updateDimensionProperties: { range: { sheetId: sid, dimension: 'COLUMNS', startIndex: 11, endIndex: 12 }, properties: { hiddenByUser: true }, fields: 'hiddenByUser' } },
+    // ألوان: خلية الحالة (F) ورقم الفرق (E) بس
+    cf(R(F1, END, 4, 5), '=AND(ISNUMBER($E' + (F1 + 1) + '),$E' + (F1 + 1) + '=0)', { textFormat: { bold: true, foregroundColor: C(21, 128, 61) } }),
+    cf(R(F1, END, 4, 5), '=AND(ISNUMBER($E' + (F1 + 1) + '),$E' + (F1 + 1) + '<0)', { textFormat: { bold: true, foregroundColor: C(194, 104, 10) } }),
+    cf(R(F1, END, 4, 5), '=AND(ISNUMBER($E' + (F1 + 1) + '),$E' + (F1 + 1) + '>0)', { textFormat: { bold: true, foregroundColor: C(217, 58, 43) } }),
+    cf(R(F1, END, 5, 6), '=$F' + (F1 + 1) + '="لم يُجرد"', { textFormat: { italic: true, foregroundColor: C(150, 160, 170) } }),
+    cf(R(F1, END, 5, 6), '=$F' + (F1 + 1) + '="مطابق"', { backgroundColor: C(209, 242, 220), textFormat: { bold: true, foregroundColor: C(21, 128, 61) } }),
+    cf(R(F1, END, 5, 6), '=$F' + (F1 + 1) + '="نقص"', { backgroundColor: C(255, 228, 191), textFormat: { bold: true, foregroundColor: C(178, 90, 0) } }),
+    cf(R(F1, END, 5, 6), '=$F' + (F1 + 1) + '="زيادة"', { backgroundColor: C(253, 214, 210), textFormat: { bold: true, foregroundColor: C(192, 41, 28) } }),
+    // حالة الجرد K7
+    cf(R(6, 7, 10, 11), '=REGEXMATCH(TO_TEXT($K$7),"مسودة")', { backgroundColor: C(255, 236, 179), textFormat: { foregroundColor: C(154, 103, 0) } }),
+    cf(R(6, 7, 10, 11), '=REGEXMATCH(TO_TEXT($K$7),"مرفوض")', { backgroundColor: C(253, 214, 210), textFormat: { foregroundColor: C(192, 41, 28) } }),
+    cf(R(6, 7, 10, 11), '=REGEXMATCH(TO_TEXT($K$7),"معتمد")', { backgroundColor: C(209, 242, 220), textFormat: { foregroundColor: C(21, 128, 61) } }),
+    { setDataValidation: { range: R(6, 7, 10, 11), rule: { condition: { type: 'ONE_OF_LIST', values: ['مسودة', 'معتمد', 'مرفوض'].map(v => ({ userEnteredValue: v })) }, showCustomUi: true, strict: false } } },
+    { updateCells: { range: R(6, 7, 11, 12), rows: [{ values: [{ userEnteredValue: { stringValue: TAB_FMT } }] }], fields: 'userEnteredValue' } });
   return req;
 }
 // حفظ جرد جديد من شاشة المطابقة
@@ -1689,14 +1705,14 @@ async function openJardData(fid) {
   const { book, legacy } = splitId(fid);
   let title = JTAB;
   if (!legacy) { const meta = await fMeta(book), sh = sheetOf(meta, fid); if (!sh) throw new Error('صفحة الجرد مش موجودة بشيت الجرد.'); title = sh.properties.title; }
-  const v = await fGet(book, sq(title) + '!A1:H2000');
+  const v = await fGet(book, sq(title) + '!A1:L2000');
   const g = (r, c) => { const x = (v[r - 1] || [])[c]; return x == null ? '' : x; };
-  const items = [];
-  for (let r = ROW_HDR + 1; r <= v.length; r++) {
+  const items = [], nw = !legacy && isNewTab(v);
+  for (let r = (nw ? BH : ROW_HDR) + 1; r <= v.length; r++) {
     const name = String(g(r, 0)).trim(); if (!name) continue;
     items.push({ name, unit: String(g(r, 1)), book: num(g(r, 2)) || 0, actual: g(r, 3) === '' ? '' : String(g(r, 3)), mNote: String(g(r, 6)), sNote: String(g(r, 7)) });
   }
-  return { mNote: String(g(8, 1)), sNote: String(g(9, 1)), items };
+  return nw ? { mNote: String(g(10, 10)), sNote: String(g(11, 10)), items } : { mNote: String(g(8, 1)), sNote: String(g(9, 1)), items };
 }
 async function openJard(fileId) {
   status('جاري فتح الجرد…', 'info');
