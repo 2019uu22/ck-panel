@@ -222,7 +222,7 @@
         <div class="step" style="margin-top:0"><i>5</i> صورة ورقة المستهلكات</div>
         <label class="photoPick"><input type="file" id="phIn" accept="image/*" multiple hidden>📷 صوّر الورقة أو اختار صورة</label>
         <div class="phGrid" id="phNew"></div>
-        <button class="btn sec hidden" id="phUp">⬆ رفع الصور هلأ</button>
+        <div class="hint">الصور بتنرفع لما تكبس <b>تعبئة</b>.</div>
         <div class="hint" id="phInfo"></div>
       </div>
       <div class="savebar"><button class="btn go" id="save">تعبئة</button></div>
@@ -766,7 +766,8 @@ function render() {
 }
 function saveLabel() {
   const n = rows.filter(r => String(r.qty == null ? '' : r.qty).trim() !== '').length, e = rows.length - n;
-  $('save').textContent = n ? 'تعبئة · ' + n + ' صنف' + (e ? ' (' + e + ' فاضي)' : '') : 'تعبئة';
+  const ph = typeof PH !== 'undefined' && PH.length ? ' + 📷 ' + PH.length : '';
+  $('save').textContent = (n ? 'تعبئة · ' + n + ' صنف' + (e ? ' (' + e + ' فاضي)' : '') : 'تعبئة') + ph;
   $('iTitle').textContent = rows.length ? 'الكميات المصروفة (' + rows.length + ')' : 'الكميات المصروفة';
 }
 function fillAll() {
@@ -812,7 +813,11 @@ async function save() {
   if (!meal2 && day.meal2) clears.push(CFG.ROW_MEAL2);
   if (day.status !== 'فعال') head[CFG.ROW_STATUS] = 'فعال';
   const nW = Object.keys(cells).length, itemClears = clears.filter(r => r >= CFG.ROW_FIRST_ITEM);
-  if (!nW && !Object.keys(head).length && !clears.length) return status('ما في إشي جديد تتعبّى.' + (missing.length ? '\n⚠️ مش موجودين بصفحة المطبخ: ' + missing.join('، ') : ''), 'info');
+  if (!nW && !Object.keys(head).length && !clears.length) {
+    // الكميات ما تغيّرت بس في صور: بنرفع الصور بس
+    if (PH.length && CFG.PHOTO_API) { $('save').disabled = true; try { const { n } = await uploadPhotos(); status('✅ الكميات زي ما هي، و📷 انرفعت ' + n + ' صورة لمجلد ' + day.tab + ' / ' + day.date + '.', 'ok'); } catch (e) { status('❌ الصور ما انرفعت: ' + e.message, 'err'); } finally { $('save').disabled = false; } return; }
+    return status('ما في إشي جديد تتعبّى.' + (missing.length ? '\n⚠️ مش موجودين بصفحة المطبخ: ' + missing.join('، ') : ''), 'info');
+  }
   const delNames = itemClears.map(r => day.items.find(x => x.row === r).name.split('||').pop().trim());
   if (!confirm('بعمود ' + day.col + ' (' + fmtDay(dt) + ') بتبويب ' + day.tab + ':\n• رح تنكتب/تتعدّل ' + nW + ' كمية' + (itemClears.length ? '\n• رح تنمسح كمية ' + itemClears.length + ' صنف: ' + delNames.join('، ') : '') + '\nتكمّل؟')) return;
   $('save').disabled = true; status('جاري التعبئة…', 'info');
@@ -898,7 +903,7 @@ function phRender() {
   const box = $('phNew'); box.replaceChildren();
   PH.forEach((p, i) => { const d = el('div', { class: 'ph' }), x = el('button', { type: 'button', title: 'شيل' }, '×');
     x.onclick = () => { URL.revokeObjectURL(p.url); PH.splice(i, 1); phRender(); }; d.append(el('img', { src: p.url, alt: '' }), x, el('span', null, 'لسا ما انرفعت')); box.append(d); });
-  $('phUp').classList.toggle('hidden', !PH.length);
+  saveLabel();
 }
 async function phPick(files) {
   for (const f of files) { if (!/^image\//.test(f.type)) continue; const b = await shrink(f); PH.push({ blob: b, url: URL.createObjectURL(b) }); }
@@ -2039,7 +2044,7 @@ window.addEventListener('load', () => {
   $('save').onclick = save;
   $('cRead').onclick = cmpRead; $('cRun').onclick = cmpRun;
   $('gAdd').onclick = gAdd;
-  $('phIn').onchange = e => { phPick([...e.target.files]); e.target.value = ''; }; $('phUp').onclick = phUpClick; $('lRefresh').onclick = lRefresh; $('lMove').onclick = lMove;
+  $('phIn').onchange = e => { phPick([...e.target.files]); e.target.value = ''; }; $('lRefresh').onclick = lRefresh; $('lMove').onclick = lMove;
   ['cKitchen', 'cDate'].forEach(id => $(id).onchange = () => { C = null; $('cCard').classList.add('hidden'); $('cDishBox').classList.add('hidden'); $('cInfo').textContent = ''; });
   $('cTol').oninput = () => { if (C && C.report) cmpRun(); };
   $('cCopy').onclick = async () => { if (!C || !C.report) return; const t = cmpText();
