@@ -661,6 +661,10 @@ function addRow(item, qty, perPot, extra, dish) {
 // إضافة اللحمة/صدر الدجاج على أي طبخة رز: خيار ✔ على الطبخة نفسها، مش طبخة ثانية
 const ADDON = { ch: { recipe: 'صدر دجاج مسلوق (إضافة للرز)', label: 'بصدر الدجاج', icon: '🍗' }, meat: { recipe: 'لحمة حمراء مسلوقة (إضافة للرز)', label: 'باللحمة', icon: '🥩' } };
 const ADDON_RECIPES = Object.values(ADDON).map(a => a.recipe);
+// رز مع صدر أو لحمة: الجفت للقدر 14 كجم (بدل جفت الرز لحاله)
+const ADDON_PELLET = 14;
+const isPellet = n => /pellet|جفت/i.test(String(n || ''));
+const perPotFor = (d, item, perPot) => (d.ch || d.meat) && isPellet(item) ? ADDON_PELLET : perPot;
 const isRice = n => /(^|\s)ا?رز|^أرز/.test(arNorm(n || ''));
 // "أرز كبسة بصدر الدجاج" ← { base: 'أرز كبسة', ch: true }
 function splitAddons(text) {
@@ -689,8 +693,8 @@ function resolveItem(item, items) {
 function buildRows(fromDay) {
   const keep = rows.filter(r => r.touched || r.extra);
   rows = [];
-  const add = (recipe, key) => (D.recipes[recipe] || []).forEach(x => { const it = resolveItem(x.item, day && day.items); if (it) addRow(it, '', x.perPot, false, key); });
-  dishes.forEach(d => { if (!d.name) return; add(d.name, d.name); Object.entries(ADDON).forEach(([k, a]) => { if (d[k]) add(a.recipe, d.name + ' ' + a.label); }); });
+  const add = (recipe, key, d) => (D.recipes[recipe] || []).forEach(x => { const it = resolveItem(x.item, day && day.items); if (it) addRow(it, '', d ? perPotFor(d, it, x.perPot) : x.perPot, false, key); });
+  dishes.forEach(d => { if (!d.name) return; add(d.name, d.name, d); Object.entries(ADDON).forEach(([k, a]) => { if (d[k]) add(a.recipe, d.name + ' ' + a.label); }); });
   if (fromDay && day) {
     rows.forEach(r => { const v = day.values[norm(r.item)]; if (v !== undefined) { r.qty = v; r.touched = true; } });
     day.items.forEach(x => { const v = day.values[norm(x.name)]; if (v !== undefined) addRow(x.name, v, null, true); });
@@ -1106,9 +1110,9 @@ function cmpRun() {
   const exp = {}, src = {};
   ds.forEach(x => [x.name].concat(Object.entries(ADDON).filter(([k]) => x[k]).map(([, a]) => a.recipe)).forEach(rn => (D.recipes[rn] || []).forEach(r => {
     const it = resolveItem(r.item, d.items);
-    if (!r.perPot || !it) return; const k = norm(it);
-    exp[k] = (exp[k] || 0) + r.perPot * Number(x.pots);
-    (src[k] = src[k] || []).push(r.perPot + '×' + x.pots + (ds.length > 1 ? ' ' + x.name : ''));
+    if (!r.perPot || !it) return; const k = norm(it), pp = rn === x.name ? perPotFor(x, it, r.perPot) : r.perPot;
+    exp[k] = (exp[k] || 0) + pp * Number(x.pots);
+    (src[k] = src[k] || []).push(pp + '×' + x.pots + (ds.length > 1 ? ' ' + x.name : ''));
   })));
   const byKey = {}; d.items.forEach(x => { byKey[norm(x.name)] = x; });
   const lines = [], notIn = [];
