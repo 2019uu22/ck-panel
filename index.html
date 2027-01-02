@@ -86,6 +86,12 @@
   .savebar{position:sticky;bottom:0;background:linear-gradient(transparent,#eef2f7 30%);padding:14px 0 10px;margin-top:-6px;z-index:4}
   .savebar .btn{margin:0;font-size:17px;padding:14px;box-shadow:0 2px 8px rgba(31,122,63,.3)}
   .empty{text-align:center;color:#889;padding:18px 6px;font-size:14px}
+  .photoPick{display:block;text-align:center;border:2px dashed #b9c6d4;border-radius:12px;padding:16px;color:var(--pri);font-weight:bold;cursor:pointer;background:#f7fafc;margin-top:4px}
+  .phGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(84px,1fr));gap:8px;margin-top:8px}
+  .phGrid .ph{position:relative;border-radius:10px;overflow:hidden;border:1px solid #dde3ea;aspect-ratio:3/4;background:#eef2f6}
+  .phGrid .ph img{width:100%;height:100%;object-fit:cover;display:block}
+  .phGrid .ph button{position:absolute;top:4px;left:4px;border:0;background:rgba(0,0,0,.55);color:#fff;border-radius:50%;width:24px;height:24px;cursor:pointer}
+  .phGrid .ph span{position:absolute;bottom:0;left:0;right:0;background:rgba(0,0,0,.5);color:#fff;font-size:10px;text-align:center;padding:2px}
   .addons{display:flex;gap:6px;margin:-2px 0 8px;flex-wrap:wrap}
   .addon{border:1px dashed #b9c6d4;background:#fff;border-radius:18px;padding:6px 12px;font-size:13px;cursor:pointer;font-family:inherit;color:#506070}
   .addon.on{border-style:solid;border-color:#c2680a;background:#fff4e5;color:#8a4a00;font-weight:bold}
@@ -212,6 +218,13 @@
         <div id="ftb"></div>
         <div class="addr"><input id="addSel" list="addList" placeholder="➕ صنف مش بالوصفة… اكتب اسمه"><datalist id="addList"></datalist><button class="btn sec" id="addBtn">إضافة</button></div>
       </div>
+      <div class="card" id="phCard">
+        <div class="step" style="margin-top:0"><i>5</i> صورة ورقة المستهلكات</div>
+        <label class="photoPick"><input type="file" id="phIn" accept="image/*" multiple hidden>📷 صوّر الورقة أو اختار صورة</label>
+        <div class="phGrid" id="phNew"></div>
+        <button class="btn sec hidden" id="phUp">⬆ رفع الصور هلأ</button>
+        <div class="hint" id="phInfo"></div>
+      </div>
       <div class="savebar"><button class="btn go" id="save">تعبئة</button></div>
       </div>
     </div>
@@ -327,6 +340,8 @@ const CFG = {
   // من Google Cloud: OAuth Client ID (نوع Web application)
   // إيميلات بتقدر تفتح الصفحة وتعطي صلاحيات مؤقتة حتى لو مش بتبويب الفريق
   OWNERS: ['ayman.o.arada@gmail.com'],
+  // رابط بوابة الصور (Apps Script بيشتغل بإيميل صاحب المجلد). فاضي = رفع الصور مطفي
+  PHOTO_API: 'https://script.google.com/macros/s/AKfycbxfuqOxkUv0YZYgrvTWted6XWSt5pkTuVh6FOLthhpMoJKCI4VF2CFcNDa18wgMcJwdyA/exec',
   CLIENT_ID: '926136469174-7c8k8g80kia0lkekr69gm98e9g3jfe3h.apps.googleusercontent.com',
   // شيت المخزون الأصلي CKs Stock
   SHEET_ID: '1m-uacaBqdSeX2SgUwoFlsl7FuLlQfzBDRDoVSvSfBFc',
@@ -603,6 +618,8 @@ async function reloadDay() {
     status('', ''); $('save').disabled = false;
     $('cooked').value = /متوقف|عطلة/.test(day.status) ? '0' : '1'; cookedUI();
     renderDishes(true);
+    if (PH.length) { PH.forEach(p => URL.revokeObjectURL(p.url)); PH = []; phRender(); }
+    phList();
   } catch (e) { status('❌ ' + e.message, 'err'); }
 }
 function markDay() { document.querySelectorAll('#dayChips .chip').forEach(b => b.classList.toggle('on', b.dataset.d === $('date').value)); }
@@ -820,6 +837,7 @@ async function save() {
       (negNow.length ? '\n⚠️ صاروا بالسالب: ' + negNow.map(r => shortName(r.item)).join('، ') : '') +
       (missing.length ? '\n⚠️ مش موجودين بصفحة المطبخ: ' + missing.join('، ') : ''), missing.length || negNow.length ? 'info' : 'ok');
     day = await loadDay(k, dt); render();
+    if (PH.length && CFG.PHOTO_API) { const keep = $('st').textContent; try { const { n } = await uploadPhotos(); status(keep + '\n📷 انرفعت ' + n + ' صورة.', 'ok'); } catch (e2) { status(keep + '\n❌ الصور ما انرفعت: ' + e2.message, 'err'); } }
   } catch (e) {
     if (e.code === 'locked') { status('⛔ لا يمكن التعديل على يوم ' + fmtDay(dt) + '. العمود مقفل، أو ما إلك صلاحية تعدّل عليه.\nإذا لازم تعديل، كلّم المنسق أو المدير.', 'err'); refreshDates(); }
     else status('❌ ' + e.message, 'err');
@@ -854,6 +872,62 @@ async function saveNoCook() {
     if (e.code === 'locked') { status('⛔ لا يمكن التعديل على يوم ' + fmtDay(dt) + '. العمود مقفل، أو ما إلك صلاحية تعدّل عليه.\nإذا لازم تعديل، كلّم المنسق أو المدير.', 'err'); refreshDates(); }
     else status('❌ ' + e.message, 'err');
   } finally { $('saveNoCook').disabled = false; }
+}
+
+/* ================== صور ورقة المستهلكات (بتنحفظ عن طريق بوابة بإيميل صاحب المجلد) ================== */
+let PH = []; // صور مختارة لسا ما انرفعت: { blob, url }
+function shrink(file, max = 1800, q = 0.82) {
+  return new Promise(res => {
+    const img = new Image(), url = URL.createObjectURL(file);
+    img.onload = () => { const sc = Math.min(1, max / Math.max(img.width, img.height)), c = document.createElement('canvas');
+      c.width = Math.round(img.width * sc); c.height = Math.round(img.height * sc); c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      c.toBlob(b => { URL.revokeObjectURL(url); res(b && b.size < file.size ? b : file); }, 'image/jpeg', q); };
+    img.onerror = () => { URL.revokeObjectURL(url); res(file); };
+    img.src = url;
+  });
+}
+const toB64 = blob => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.onerror = rej; r.readAsDataURL(blob); });
+async function photoApi(body) {
+  const t = await getToken(false);
+  const r = await fetch(CFG.PHOTO_API, { method: 'POST', body: JSON.stringify(Object.assign({ token: t }, body)) }); // text/plain: بدون preflight
+  const j = await r.json().catch(() => ({ ok: false, error: 'رد مش مفهوم من بوابة الصور' }));
+  if (!j.ok) throw new Error(j.error || 'خطأ ببوابة الصور');
+  return j;
+}
+function phRender() {
+  const box = $('phNew'); box.replaceChildren();
+  PH.forEach((p, i) => { const d = el('div', { class: 'ph' }), x = el('button', { type: 'button', title: 'شيل' }, '×');
+    x.onclick = () => { URL.revokeObjectURL(p.url); PH.splice(i, 1); phRender(); }; d.append(el('img', { src: p.url, alt: '' }), x, el('span', null, 'لسا ما انرفعت')); box.append(d); });
+  $('phUp').classList.toggle('hidden', !PH.length);
+}
+async function phPick(files) {
+  for (const f of files) { if (!/^image\//.test(f.type)) continue; const b = await shrink(f); PH.push({ blob: b, url: URL.createObjectURL(b) }); }
+  phRender();
+}
+async function uploadPhotos() {
+  if (!PH.length || !day || !CFG.PHOTO_API) return { n: 0 };
+  let n = 0, last = null;
+  for (const p of PH.slice()) {
+    status('جاري رفع الصور… ' + (n + 1) + ' من ' + (n + PH.length), 'info');
+    last = await photoApi({ action: 'upload', kitchen: day.tab, date: day.date, mime: p.blob.type || 'image/jpeg', data: await toB64(p.blob), n: n + 1 });
+    n++; URL.revokeObjectURL(p.url); PH.splice(PH.indexOf(p), 1); phRender();
+  }
+  if (last) phShow(last.files);
+  return { n };
+}
+async function phUpClick() {
+  $('phUp').disabled = true;
+  try { const { n } = await uploadPhotos(); status('✅ انرفعت ' + n + ' صورة لمجلد ' + day.tab + ' / ' + day.date + '.', 'ok'); }
+  catch (e) { status('❌ ' + e.message, 'err'); }
+  finally { $('phUp').disabled = false; }
+}
+const phShow = files => { $('phInfo').textContent = files && files.length ? '📁 مرفوع لهاليوم: ' + files.length + ' صورة (آخرها ' + new Date(files[files.length - 1].at).toLocaleTimeString('en-GB').slice(0, 5) + ')' : 'ما في صور مرفوعة لهاليوم لسا.'; };
+async function phList() {
+  $('phCard').classList.toggle('hidden', !CFG.PHOTO_API);
+  if (!CFG.PHOTO_API || !day) return;
+  const k = day.tab, dt = day.date; $('phInfo').textContent = '';
+  try { const j = await photoApi({ action: 'list', kitchen: k, date: dt }); if (day && day.tab === k && day.date === dt) phShow(j.files); }
+  catch (e) { $('phInfo').textContent = '⚠️ ' + e.message; }
 }
 
 /* ================== صلاحيات مؤقتة (ملف لحاله، مش بشيت المخزون) ================== */
@@ -1964,7 +2038,8 @@ window.addEventListener('load', () => {
   document.querySelectorAll('.seg button').forEach(b => b.onclick = () => { $('cooked').value = b.dataset.v; cookedUI(); });
   $('save').onclick = save;
   $('cRead').onclick = cmpRead; $('cRun').onclick = cmpRun;
-  $('gAdd').onclick = gAdd; $('lRefresh').onclick = lRefresh; $('lMove').onclick = lMove;
+  $('gAdd').onclick = gAdd;
+  $('phIn').onchange = e => { phPick([...e.target.files]); e.target.value = ''; }; $('phUp').onclick = phUpClick; $('lRefresh').onclick = lRefresh; $('lMove').onclick = lMove;
   ['cKitchen', 'cDate'].forEach(id => $(id).onchange = () => { C = null; $('cCard').classList.add('hidden'); $('cDishBox').classList.add('hidden'); $('cInfo').textContent = ''; });
   $('cTol').oninput = () => { if (C && C.report) cmpRun(); };
   $('cCopy').onclick = async () => { if (!C || !C.report) return; const t = cmpText();
